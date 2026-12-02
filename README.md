@@ -28,7 +28,7 @@ Sample mode needs nothing: set `mode: 'sample'` in `public/js/config.js`, then s
 cd public && python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
-To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` next to `wrangler.jsonc` with `SHEET_URL=…` and `SHEET_TOKEN=…`, then run `npx wrangler dev`. Writes need a signed-in person, which only Cloudflare Access provides, so locally send the header `Cf-Access-Authenticated-User-Email: you@example.com` (a browser extension can add it).
+To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` next to `wrangler.jsonc` with `SHEET_URL=…`, `SHEET_TOKEN=…` and `DESK_USERS=name:password`, then run `npx wrangler dev` and sign in. `.dev.vars` is git-ignored; keep it that way.
 
 ## Screens
 
@@ -110,12 +110,15 @@ The script adds four tabs the first time it needs them: Desk orders, Desk orders
 ### Step 2: host it on Cloudflare
 
 1. **Workers & Pages → Create → Import a repository**, and pick this repo. Cloudflare reads `wrangler.jsonc`, and every push to `main` redeploys. If a build fails, check **Settings → Build** has the deploy command `npx wrangler deploy`.
-2. **Settings → Variables and Secrets**, add two of type **Secret**:
+2. **Settings → Variables and Secrets**, add three of type **Secret**:
    - `SHEET_URL`: the web app URL from step 1
    - `SHEET_TOKEN`: the same text as `TOKEN` in the script properties
-3. **Access** tab: turn on Cloudflare Access for all traffic and allow your team's emails. Do this before step 4. Writes are refused without a signed-in person.
-4. **Domains** tab: turn on `workers.dev`. That address is the site.
-5. Optional, recommended before real data: add `ACCESS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `ACCESS_AUD` (the Audience tag of the Access application, under Zero Trust → Access → Applications) as secrets. With both set, the Worker checks Cloudflare's signed sign-in token on every request, instead of trusting the email header.
+   - `DESK_USERS`: who may sign in, as `name:password`, several separated by commas (`anubhav:pw1, priya:pw2`). A password can't contain a comma.
+3. **Domains** tab: turn on `workers.dev`. That address is the site.
+
+Every page and every `/api` address needs a sign-in. Signing in keeps that browser signed in for 30 days; **Sign out** is in the top bar. Order updates are written to the sheet under the name used to sign in. To add a person, change a password, or lock someone out, edit `DESK_USERS`: changing a person's password signs them out everywhere.
+
+Optional: Cloudflare Access can sign people in instead, or as well. Turn it on in the **Access** tab, then add `ACCESS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `ACCESS_AUD` (the Audience tag, under Zero Trust → Access → Applications) as secrets. The Worker only accepts Access sign-ins with both set, because it checks Cloudflare's signed token; the email header alone can be faked.
 
 `public/js/config.js` stays as it is: `mode: 'sheet'`, `apiBase: '/api'`. Keep `asOf: '2026-12-01'` while running the Simulation tests, then set it to `null` to use today's date.
 

@@ -158,6 +158,9 @@
       return '<li class="' + (age > 2 ? 'stale' : '') + '" title="' + esc(s.note) + (age > 2 ? ', ' + age + ' days old' : '') + '">' +
         esc(s.name) + ' <b>' + esc(when) + '</b></li>';
     }).join('');
+    var acct = document.getElementById('account');
+    acct.hidden = !S.signedIn;
+    acct.innerHTML = S.signedIn ? '<span>Signed in as <b>' + esc(S.signedIn) + '</b></span><a href="/logout">Sign out</a>' : '';
     var b = document.getElementById('mode-banner');
     if (API.mode === 'sheet') {
       var sh = S.data.sheet || {};
@@ -169,7 +172,7 @@
         : '<span>Simulation: numbers are read live from “' + esc(sh.title) + '”, last read at ' + esc(clock(sh.readAt)) + '. ' +
           (API.writes
             ? (S.signedIn ? 'Order updates you save are written to the sheet as ' + esc(S.signedIn) + '. Approvals stay in this browser.'
-                          : '<b>Not signed in, so order updates can’t be written to the sheet.</b> Turn on Cloudflare Access and reload.')
+                          : '<b>Not signed in, so order updates can’t be written to the sheet.</b> Reload the page to sign in.')
             : 'Approvals and order updates stay in this browser.') +
           (sh.newRows && sh.newRows.length ? ' <b>' + sh.newRows.length + ' sheet row' + (sh.newRows.length > 1 ? 's aren’t' : ' isn’t') +
             ' in the product list yet:</b> ' + esc(sh.newRows.slice(0, 4).join(', ')) + (sh.newRows.length > 4 ? '…' : '') + '.' : '') +

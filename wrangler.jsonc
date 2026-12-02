@@ -1,5 +1,5 @@
 // Cloudflare Worker settings. Cloudflare reads this on every push to main.
-// Secrets (SHEET_URL, SHEET_TOKEN, and optionally ACCESS_TEAM_DOMAIN, ACCESS_AUD) are set in the
+// Secrets (SHEET_URL, SHEET_TOKEN, DESK_USERS, and optionally SESSION_SECRET, ACCESS_TEAM_DOMAIN, ACCESS_AUD) are set in the
 // dashboard under Settings → Variables and Secrets, not here.
 {
   "name": "kiddough",
@@ -8,7 +8,8 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    // every request goes through the Worker first, so nothing is shown before sign-in
+    "run_worker_first": true
   },
   // keep variables added in the dashboard when this file deploys
   "keep_vars": true,

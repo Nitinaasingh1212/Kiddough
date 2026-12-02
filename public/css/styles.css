@@ -76,6 +76,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .freshness b { color: #E9EDF3; font-weight: 500; }
 .freshness .stale b { color: #F2C27A; }
 .freshness .stale::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #F2C27A; }
+.account { display: flex; gap: 12px; align-items: center; font-size: 13px; color: #AEB7C6; white-space: nowrap; }
+.account b { color: #E9EDF3; font-weight: 500; }
+.account a { color: #E9EDF3; text-decoration: underline; text-underline-offset: 3px; }
+.account a:hover { color: #fff; }
 
 .mode-banner {
   display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
