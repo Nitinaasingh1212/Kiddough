@@ -1,0 +1,1090 @@
+/*
+  Screens for the reorder desk. Four views, switched by the URL hash:
+    #/reorder   today's order list (approve, change, skip)
+    #/orders    open supplier orders and their stage
+    #/mail      mails filed by order / invoice / AWB number, proposing updates
+    #/settings  suppliers, products, rules and data uploads
+  All numbers come from js/engine.js; all saving goes through js/api.js.
+*/
+(function () {
+  'use strict';
+
+  var E = window.ReorderEngine;
+  var API = window.ReorderAPI;
+  var $main = document.getElementById('main');
+  var $dialog = document.getElementById('draft-dialog');
+
+  var S = {
+    data: null, results: [], byId: {}, suppliersById: {}, ordersById: {},
+    view: 'reorder', filter: 'need', search: '', productSearch: '',
+    expanded: {}, edits: {}, reasonFor: {}, errors: {}, editingOrder: null, settingsError: ''
+  };
+
+  var STATUS = { runout: 'Will run out', order: 'Order now', ok: 'Enough stock', nodata: 'No sales data' };
+  var FILTERS = [
+    ['need', 'Needs ordering', function (r) { return r.status === 'runout' || r.status === 'order'; }],
+    ['runout', 'Will run out', function (r) { return r.status === 'runout'; }],
+    ['order', 'Order now', function (r) { return r.status === 'order'; }],
+    ['ok', 'Enough stock', function (r) { return r.status === 'ok'; }],
+    ['nodata', 'No sales data', function (r) { return r.status === 'nodata'; }],
+    ['all', 'All products', function () { return true; }]
+  ];
+  var REASONS_CHANGE = ['Demand going up', 'Demand going down', 'Fill the container', 'Supplier minimum', 'Cash this month', 'Other'];
+  var REASONS_SKIP = ['Order with the next container', 'Product being stopped', 'Stock count looks wrong', 'Already ordered outside this list', 'Other'];
+  var DOCS = [['insurance', 'Insurance'], ['hdfc', 'HDFC compliance'], ['tlx', 'TLX'], ['pl', 'Packing list'], ['boe', 'BOE'], ['ewaybill', 'E-way bill']];
+
+  // ---------- helpers ----------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmt(n) { return n == null ? '' : E.fmt(n); }
+  function usd(n) { return n == null ? '' : '$' + Math.round(n).toLocaleString('en-IN'); }
+  function daysBetween(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
+  function longDate(iso) {
+    return new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  }
+  function ordinal(n) {
+    var s = ['th', 'st', 'nd', 'rd'], v = n % 100;
+    return n + (s[(v - 20) % 10] || s[v] || s[0]);
+  }
+  function firstName(sup) { return sup.name.split(' (')[0]; }
+  function orderLabel(o) { return /order/i.test(o.no) ? o.no : o.no + ' order'; }
+  function toast(msg) {
+    var t = document.getElementById('toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.classList.remove('show'); }, 3200);
+  }
+  function decision(id) { return S.data.decisions[id]; }
+  function chosenQty(r) {
+    var d = decision(r.id);
+    if (d) return d.action === 'approved' ? d.qty : 0;
+    return S.edits[r.id] != null ? S.edits[r.id] : r.qty;
+  }
+
+  // ---------- boot ----------
+  async function boot() {
+    try {
+      S.data = await API.load();
+    } catch (e) {
+      $main.innerHTML = API.mode === 'sheet'
+        ? '<div class="empty"><h2>Could not read the Google Sheet</h2><p>' + esc(e.message) + '</p>' +
+          '<p class="note-line">Check: the web app URL and token in js/config.js, “Who has access: Anyone” on the deployment, ' +
+          'and that you deployed a new version after editing Code.gs. To show the sample instead, set mode to \'sample\' in js/config.js.</p></div>'
+        : '<div class="empty"><h2>Could not load today\'s numbers</h2><p>' + esc(e.message) +
+          ' Check that the server is running and REORDER_API_BASE in index.html points to it.</p></div>';
+      return;
+    }
+    S.data.decisions = S.data.decisions || {};
+    S.data.mailState = S.data.mailState || {};
+    S.data.returns = S.data.returns || [];
+    S.data.mails.forEach(function (m) { var st = S.data.mailState[m.id]; if (st && st.ref) m.ref = st.ref; if (st && st.proposals) m.proposals = st.proposals; });
+    recompute();
+    renderChrome();
+    window.addEventListener('hashchange', route);
+    route();
+    if (API.mode === 'sheet') {
+      var secs = Math.max(30, Number(API.config.refreshSeconds) || 120);
+      setInterval(function () { readSheet(false); }, secs * 1000);
+    }
+  }
+
+  // ---------- sheet mode: read again every couple of minutes ----------
+  function clock(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
+  function userBusy() {
+    var a = document.activeElement;
+    return $dialog.open || !!(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.type !== 'search');
+  }
+  async function readSheet(manual) {
+    if (S.reading) return;
+    S.reading = true;
+    try {
+      var feed = await API.readSheet();
+      S.sheetError = null;
+      if (feed._sig === S.data.sheetSig) {
+        S.data.sheet.readAt = feed.readAt;
+        S.data.sources.forEach(function (src) { if (src.id === 'sheet') { src.time = feed.readAt; src.updated = window.SheetSync.localDate(feed.readAt); } });
+        renderChrome();
+        if (manual) toast('No changes in the sheet. Read at ' + clock(feed.readAt) + '.');
+        return;
+      }
+      window.SheetSync.apply(S.data, feed);
+      S.data.sheetSig = feed._sig;
+      recompute(); renderChrome();
+      if (userBusy()) S.pendingRender = true; else render();
+      toast('The sheet changed. Numbers updated at ' + clock(feed.readAt) + '.');
+    } catch (e) {
+      S.sheetError = { message: e.message, at: new Date().toISOString() };
+      renderChrome();
+      if (manual) toast('Could not read the sheet: ' + e.message);
+    } finally { S.reading = false; }
+  }
+  document.addEventListener('focusout', function () {
+    setTimeout(function () { if (S.pendingRender && !userBusy()) { S.pendingRender = false; render(); } }, 60);
+  });
+
+  function recompute() {
+    S.suppliersById = {}; S.data.suppliers.forEach(function (s) { S.suppliersById[s.id] = s; });
+    S.ordersById = {}; S.data.orders.forEach(function (o) { S.ordersById[o.id] = o; });
+    S.results = E.computeAll(S.data);
+    S.byId = {}; S.results.forEach(function (r) { S.byId[r.id] = r; });
+  }
+
+  function renderChrome() {
+    var asOf = S.data.asOf;
+    document.getElementById('freshness').innerHTML = S.data.sources.map(function (s) {
+      var age = daysBetween(s.updated, asOf);
+      var when = s.time ? 'read ' + clock(s.time) : E.fmtDate(s.updated);
+      return '<li class="' + (age > 2 ? 'stale' : '') + '" title="' + esc(s.note) + (age > 2 ? ', ' + age + ' days old' : '') + '">' +
+        esc(s.name) + ' <b>' + esc(when) + '</b></li>';
+    }).join('');
+    var b = document.getElementById('mode-banner');
+    if (API.mode === 'sheet') {
+      var sh = S.data.sheet || {};
+      b.hidden = false;
+      b.classList.toggle('bad', !!S.sheetError);
+      b.innerHTML = (S.sheetError
+        ? '<span><b>Could not read the sheet at ' + esc(clock(S.sheetError.at)) + '.</b> ' + esc(S.sheetError.message) +
+          ' Showing the numbers read at ' + esc(clock(sh.readAt)) + '.</span>'
+        : '<span>Simulation: numbers are read live from “' + esc(sh.title) + '”, last read at ' + esc(clock(sh.readAt)) +
+          '. Approvals and order updates stay in this browser.' +
+          (sh.newRows && sh.newRows.length ? ' <b>' + sh.newRows.length + ' sheet row' + (sh.newRows.length > 1 ? 's aren’t' : ' isn’t') +
+            ' in the product list yet:</b> ' + esc(sh.newRows.slice(0, 4).join(', ')) + (sh.newRows.length > 4 ? '…' : '') + '.' : '') +
+          (sh.missing && sh.missing.length ? ' ' + sh.missing.length + ' products weren’t found in the sheet.' : '') + '</span>') +
+        '<button type="button" data-act="read-sheet">Read the sheet now</button>' +
+        '<button type="button" data-act="reset-sample">Clear approvals</button>';
+    } else if (API.mode === 'sample') {
+      b.hidden = false;
+      b.innerHTML = '<span>Sample data from your inventory sheet as of ' + esc(longDate(asOf)) +
+        '. Approvals and changes stay in this browser and no mail is sent.</span>' +
+        '<button type="button" data-act="reset-sample">Reset sample data</button>';
+    }
+  }
+
+  function route() {
+    var v = (location.hash.replace(/^#\/?/, '') || 'reorder').split('?')[0];
+    if (['reorder', 'orders', 'mail', 'settings'].indexOf(v) < 0) v = 'reorder';
+    S.view = v;
+    document.querySelectorAll('.tabs a').forEach(function (a) {
+      if (a.dataset.view === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    render();
+    $main.focus({ preventScroll: true });
+  }
+
+  function render() {
+    ({ reorder: renderReorder, orders: renderOrders, mail: renderMail, settings: renderSettings })[S.view]();
+    updateCounts();
+  }
+
+  function updateCounts() {
+    var open = S.results.filter(function (r) { return (r.status === 'runout' || r.status === 'order') && !decision(r.id); });
+    var hot = open.some(function (r) { return r.status === 'runout'; });
+    var c1 = document.getElementById('count-reorder');
+    c1.textContent = open.length || ''; c1.classList.toggle('hot', hot);
+    document.getElementById('count-orders').textContent = S.data.orders.length || '';
+    var pendingMail = S.data.mails.filter(function (m) { return !(S.data.mailState[m.id] && S.data.mailState[m.id].done); }).length;
+    document.getElementById('count-mail').textContent = pendingMail || '';
+  }
+
+  // =====================================================================
+  // Today's order list
+  // =====================================================================
+  function renderReorder() {
+    var res = S.results;
+    var need = res.filter(FILTERS[0][2]);
+    var runout = res.filter(function (r) { return r.status === 'runout'; });
+    var approved = res.filter(function (r) { var d = decision(r.id); return d && d.action === 'approved'; }).length;
+    var skipped = res.filter(function (r) { var d = decision(r.id); return d && d.action === 'skipped'; }).length;
+    var nSup = new Set(need.map(function (r) { return r.supplier.id; })).size;
+
+    var lede = need.length
+      ? '<strong>' + need.length + ' products need ordering</strong> across ' + nSup + ' suppliers. ' +
+        (runout.length ? '<strong>' + runout.length + '</strong> will run out before new stock can land.' : '')
+      : 'Nothing needs ordering today.';
+    if (approved || skipped) lede += ' You have approved ' + approved + ' and skipped ' + skipped + '.';
+
+    $main.innerHTML =
+      '<section class="day">' +
+        '<div class="day-top"><h1>' + esc(longDate(S.data.asOf)) + '</h1>' +
+          '<label class="field search"><span class="sr-only">Find a product</span>' +
+          '<input type="search" id="line-search" placeholder="Find a product or ASIN" value="' + esc(S.search) + '"></label></div>' +
+        '<p class="lede">' + lede + '</p>' +
+        '<div class="filters" role="group" aria-label="Show">' + FILTERS.map(function (f) {
+          var n = res.filter(f[2]).length;
+          return '<button type="button" class="chip" data-filter="' + f[0] + '" aria-pressed="' + (S.filter === f[0]) + '">' +
+            esc(f[1]) + ' <span class="n">' + n + '</span></button>';
+        }).join('') + '</div>' +
+      '</section>' +
+      '<div class="legend" aria-label="How to read the bars">' +
+        '<span><i class="sw stock"></i>In stock now</span>' +
+        '<span><i class="sw incoming"></i>Already ordered, placed at its arrival</span>' +
+        '<span><i class="sw gap"></i>No stock</span>' +
+        '<span><i class="sw new"></i>This order, if approved</span>' +
+        '<span><i class="sw lead"></i>Where an order placed today lands</span>' +
+      '</div>' +
+      '<div id="supplier-list"></div>';
+    renderSupplierList();
+  }
+
+  function visibleRows() {
+    var f = FILTERS.filter(function (x) { return x[0] === S.filter; })[0][2];
+    var q = S.search.trim().toLowerCase();
+    return S.results.filter(function (r) {
+      // decided lines stay visible under "Needs ordering" so she can undo them
+      var match = f(r) || (S.filter === 'need' && !!decision(r.id));
+      if (!match) return false;
+      if (q && r.product.name.toLowerCase().indexOf(q) < 0 && (r.product.asin || '').toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+
+  var pendingRender = null;
+  function scheduleRender() {
+    clearTimeout(pendingRender);
+    pendingRender = setTimeout(function () { renderSupplierList(); updateCounts(); }, 350);
+  }
+
+  function renderSupplierList() {
+    clearTimeout(pendingRender);
+    var box = document.getElementById('supplier-list');
+    if (!box) return;
+    var a = document.activeElement, keep = a && a.dataset ? { act: a.dataset.act, id: a.dataset.id, sup: a.dataset.sup } : null;
+    renderSupplierListInner(box);
+    if (keep && (keep.id || keep.sup)) {
+      var sel = '[data-act="' + keep.act + '"]' + (keep.id ? '[data-id="' + keep.id + '"]' : '') + (keep.sup ? '[data-sup="' + keep.sup + '"]' : '');
+      var back = box.querySelector(sel); if (back) back.focus({ preventScroll: true });
+    }
+  }
+
+  function renderSupplierListInner(box) {
+    var rows = visibleRows();
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty"><h2>No products match</h2><p>Try another filter or clear the search.</p></div>';
+      return;
+    }
+    var groups = {};
+    rows.forEach(function (r) { (groups[r.supplier.id] = groups[r.supplier.id] || []).push(r); });
+    var order = Object.keys(groups).sort(function (a, b) {
+      var ra = groups[a].filter(function (r) { return r.status === 'runout'; }).length;
+      var rb = groups[b].filter(function (r) { return r.status === 'runout'; }).length;
+      return rb - ra || groups[b].length - groups[a].length;
+    });
+    box.innerHTML = order.map(function (sid) { return supplierBlock(S.suppliersById[sid], groups[sid]); }).join('');
+  }
+
+  function supplierTotals(sup) {
+    var lines = S.results.filter(function (r) {
+      var d = decision(r.id);
+      if (r.supplier.id !== sup.id) return false;
+      if (d) return d.action === 'approved';
+      return (r.status === 'runout' || r.status === 'order') && chosenQty(r) > 0;
+    });
+    var pcs = 0, ctn = 0, ctnKnown = true, val = 0, valKnown = false, noPrice = 0, approved = 0;
+    lines.forEach(function (r) {
+      var q = chosenQty(r); pcs += q;
+      if (r.product.cartonQty) ctn += Math.ceil(q / r.product.cartonQty); else ctnKnown = false;
+      if (r.product.priceUsd) { val += q * r.product.priceUsd; valKnown = true; } else noPrice++;
+      if (decision(r.id)) approved++;
+    });
+    return { lines: lines.length, pcs: pcs, ctn: ctn, ctnKnown: ctnKnown, val: val, valKnown: valKnown, noPrice: noPrice, approved: approved };
+  }
+
+  function axisHTML(sup) {
+    var H = S.data.rules.horizonMonths || 6, asOf = S.data.asOf, ticks = '';
+    var d = new Date(asOf + 'T00:00:00Z');
+    for (var i = 1; i <= H; i++) {
+      var first = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + i, 1)).toISOString().slice(0, 10);
+      var m = E.monthsBetween(asOf, first);
+      if (m >= H) break;
+      ticks += '<span class="tick" style="left:' + (m / H * 100).toFixed(2) + '%">' +
+        new Date(first + 'T00:00:00Z').toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' }) + '</span>';
+    }
+    var lp = Math.min(96, Math.max(4, sup.leadMonths / H * 100));
+    return '<div class="axis">' + ticks + '<span class="lead-label" style="left:' + lp.toFixed(2) + '%">Order today lands ' +
+      E.fmtDate(E.addMonths(asOf, sup.leadMonths)) + '</span></div>';
+  }
+
+  function supplierBlock(sup, rows) {
+    var t = supplierTotals(sup);
+    return '<section class="supplier" aria-labelledby="sup-' + sup.id + '">' +
+      '<header class="supplier-head">' +
+        '<div><h2 id="sup-' + sup.id + '">' + esc(sup.name) + '</h2>' +
+          '<p>' + esc(sup.origin) + '. ' + esc(sup.makes || '') + '. Orders take about ' + E.fmtMonths(sup.leadMonths) +
+          ' to land; target is ' + E.fmtMonths(sup.targetMonths) + ' of stock.</p>' +
+          (sup.note ? '<p class="error">' + esc(sup.note) + '</p>' : '') + '</div>' +
+        '<dl class="totals">' +
+          '<div><dt>Lines to order</dt><dd>' + t.lines + '</dd></div>' +
+          '<div><dt>Pieces</dt><dd>' + fmt(t.pcs) + '</dd></div>' +
+          '<div><dt>Cartons</dt><dd>' + (t.pcs ? (t.ctnKnown ? '' : 'at least ') + fmt(t.ctn) : '0') + '</dd></div>' +
+          '<div><dt>Value</dt><dd>' + (t.valKnown ? 'about ' + usd(t.val) : 'no prices') + '</dd>' +
+            (t.valKnown && t.noPrice ? '<span class="sub">' + t.noPrice + ' line' + (t.noPrice > 1 ? 's' : '') + ' without a price</span>' : '') + '</div>' +
+        '</dl>' +
+        '<div class="supplier-actions">' +
+          '<button type="button" class="btn" data-act="approve-all" data-sup="' + sup.id + '">Approve all</button>' +
+          '<button type="button" class="btn primary" data-act="draft" data-sup="' + sup.id + '"' + (t.approved ? '' : ' disabled') + '>' +
+            'Create order draft' + (t.approved ? ' (' + t.approved + ')' : '') + '</button>' +
+        '</div>' +
+      '</header>' +
+      '<div class="cols" aria-hidden="true"><span>Product</span><span class="r">Sale a month</span><span class="r">In stock</span>' +
+        '<span class="r">On order</span>' + axisHTML(sup) + '<span class="r">Order qty</span><span></span></div>' +
+      rows.map(lineHTML).join('') +
+    '</section>';
+  }
+
+  function runwayHTML(r, qty, d) {
+    if (!r.timeline) return '<p class="runway-note">Add a sales estimate in Products and rules to see this timeline.</p>';
+    var H = S.data.rules.horizonMonths || 6, tl = r.timeline, per = r.demand.perMonth;
+    function pct(m) { return Math.max(0, Math.min(100, m / H * 100)); }
+    var segs = tl.segs.map(function (s) { return { kind: s.kind, from: s.from, to: s.to, order: s.order }; })
+      .concat(tl.gaps.map(function (g) { return { kind: 'gap', from: g.from, to: g.to }; }));
+    if (qty > 0) {
+      if (r.lead > tl.coverEnd + 0.01) segs.push({ kind: 'gap', from: tl.coverEnd, to: r.lead });
+      var start = Math.max(tl.coverEnd, r.lead);
+      segs.push({ kind: 'new', from: start, to: start + qty / per });
+    } else if (r.status !== 'ok' && tl.coverEnd < H) {
+      segs.push({ kind: 'gap', from: tl.coverEnd, to: H });
+    }
+    var label = 'Stock lasts until about ' + E.fmtDate(E.addMonths(S.data.asOf, tl.segs[0].to)) +
+      (r.incoming.length ? ', then ' + r.incoming.length + ' shipment' + (r.incoming.length > 1 ? 's' : '') : '') +
+      (r.firstOut ? '. Runs out around ' + E.fmtDate(r.firstOut) : '') + '.';
+    var html = segs.filter(function (s) { return s.to > s.from + 0.001 && s.from < H; }).map(function (s) {
+      var o = s.order ? S.ordersById[s.order] : null;
+      var title = s.kind === 'stock' ? 'In stock now' : s.kind === 'incoming' ? (o ? orderLabel(o) + ', lands ' + E.fmtDate(o.eta) : 'On order')
+        : s.kind === 'gap' ? 'No stock' : 'This order';
+      return '<span class="seg ' + s.kind + '" style="left:' + pct(s.from).toFixed(2) + '%;width:' + (pct(s.to) - pct(s.from)).toFixed(2) + '%" title="' + esc(title) + '"></span>';
+    }).join('');
+    var note, bad = false;
+    if (r.status === 'runout') { note = 'Runs out about ' + E.fmtDate(r.firstOut) + '. About ' + r.outDays + ' days with no stock.'; bad = true; }
+    else if (r.status === 'order') note = 'Covers ' + E.fmtMonths(r.coverTotal) + ', below the ' + E.fmtMonths(r.target) + ' target.';
+    else note = 'Covers ' + E.fmtMonths(r.coverTotal) + '.' + (r.nextDue ? ' Next order due about ' + E.fmtDate(r.nextDue) + '.' : '');
+    if (d && d.action === 'skipped') note = 'Skipped: ' + d.reason + '.';
+    return '<div class="runway-wrap"><div class="runway" role="img" aria-label="' + esc(label) + '" style="--m:' + (100 / H).toFixed(4) + '%">' + html +
+      '<i class="lead-mark" style="left:' + pct(r.lead).toFixed(2) + '%"></i></div></div>' +
+      '<p class="runway-note' + (bad ? ' bad' : '') + '">' + esc(note) + '</p>';
+  }
+
+  function lineHTML(r) {
+    var p = r.product, d = decision(r.id), qty = chosenQty(r);
+    var edited = !d && S.edits[r.id] != null && S.edits[r.id] !== r.qty;
+    var exp = !!S.expanded[r.id], wid = 'why-' + r.id;
+    var tr = r.trend && r.trend.label !== 'steady'
+      ? '<span class="trend ' + r.trend.label + '">' + (r.trend.label === 'rising' ? 'Rising ' : 'Slowing ') + Math.abs(r.trend.pct) + '%</span>' : '';
+    var showQty = d ? (d.action === 'approved' ? d.qty : 0) : qty;
+    var nCtn = p.cartonQty && showQty ? Math.ceil(showQty / p.cartonQty) : 0;
+    var unit = nCtn ? fmt(nCtn) + (nCtn === 1 ? ' carton' : ' cartons') : (r.roundNote && !edited ? 'packs of ' + p.roundTo : '');
+    var val = p.priceUsd && showQty ? usd(showQty * p.priceUsd) : '';
+
+    var actions;
+    if (d) {
+      actions = '<div><p class="done-note ' + d.action + '">' + (d.action === 'approved' ? 'Approved ' + fmt(d.qty) : 'Skipped') + '</p>' +
+        '<div class="act"><button type="button" class="btn quiet small" data-act="undo" data-id="' + r.id + '">Undo</button></div></div>';
+    } else {
+      actions = '<div class="act">' +
+        '<button type="button" class="btn approve small" data-act="approve" data-id="' + r.id + '">Approve</button>' +
+        '<button type="button" class="btn small" data-act="skip" data-id="' + r.id + '">Skip</button></div>';
+    }
+
+    var why = '';
+    if (exp) {
+      var form = '';
+      var mode = S.reasonFor[r.id];
+      if (mode && !d) {
+        var list = mode === 'skip' ? REASONS_SKIP : REASONS_CHANGE;
+        form = '<div class="reason-form">' +
+          '<label class="field">' + (mode === 'skip' ? 'Why skip this line?' : 'Why change from ' + fmt(r.qty) + ' to ' + fmt(qty) + '?') +
+            '<select data-reason="' + r.id + '"><option value="">Choose a reason</option>' +
+            list.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field grow">Note (optional)<input type="text" data-note="' + r.id + '" placeholder="For example: container is 2 CBM short"></label>' +
+          '<button type="button" class="btn ' + (mode === 'skip' ? '' : 'approve') + '" data-act="' + (mode === 'skip' ? 'confirm-skip' : 'confirm-change') + '" data-id="' + r.id + '">' +
+            (mode === 'skip' ? 'Skip line' : 'Approve ' + fmt(qty)) + '</button>' +
+          '<button type="button" class="btn quiet" data-act="cancel-reason" data-id="' + r.id + '">Cancel</button>' +
+          '</div>';
+      }
+      why = '<div class="why" id="' + wid + '"><ol>' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ol>' +
+        (S.errors[r.id] ? '<p class="error" role="alert">' + esc(S.errors[r.id]) + '</p>' : '') + form +
+        (d && d.reason ? '<p class="note-line">Reason: ' + esc(d.reason) + (d.note ? '. ' + esc(d.note) : '') + '</p>' : '') + '</div>';
+    }
+
+    return '<article class="line' + (d ? ' decided' : '') + '" data-line="' + r.id + '">' +
+      '<div><button type="button" class="name-btn" data-act="toggle" data-id="' + r.id + '" aria-expanded="' + exp + '" aria-controls="' + wid + '">' + esc(p.name) + '</button>' +
+        '<span class="sub">' + esc(p.asin || p.code || 'No ASIN') + '</span>' +
+        '<span class="pill st-' + r.status + '">' + STATUS[r.status] + '</span></div>' +
+      '<div class="r" data-label="Sale a month"><span class="big">' + (r.demand.perMonth ? fmt(r.demand.perMonth) : 'n/a') + '</span>' + tr + '</div>' +
+      '<div class="r" data-label="In stock"><span class="big">' + fmt(r.stock.raw) + '</span><span class="sub">Lko ' + fmt(r.stock.lucknow) + ', Amz ' + fmt(r.stock.amazon) + '</span></div>' +
+      '<div class="r" data-label="On order"><span class="big">' + fmt(r.pipeline) + '</span><span class="sub">' +
+        (r.incoming.length ? r.incoming.length + ' order' + (r.incoming.length > 1 ? 's' : '') : 'None') + '</span></div>' +
+      '<div>' + runwayHTML(r, showQty, d) + '</div>' +
+      '<div class="qty-cell" data-label="Order qty">' + (d
+        ? '<span class="big">' + fmt(showQty) + '</span>'
+        : '<label class="sr-only" for="q-' + r.id + '">Order quantity for ' + esc(p.name) + '</label>' +
+          '<input id="q-' + r.id + '" class="qty-input' + (edited ? ' changed' : '') + '" type="number" min="0" step="' + (p.roundTo || 1) + '" inputmode="numeric" value="' + qty + '" data-act="qty" data-id="' + r.id + '">') +
+        '<span class="sub">' + esc([unit, val].filter(Boolean).join(', ')) + (edited ? ' (suggested ' + fmt(r.qty) + ')' : '') + '</span></div>' +
+      actions + why +
+    '</article>';
+  }
+
+  function rerenderLine(id) {
+    var el = $main.querySelector('[data-line="' + id + '"]');
+    if (!el) return renderSupplierList();
+    // totals in the supplier header change too, so redraw the whole supplier block
+    renderSupplierList();
+    updateCounts();
+  }
+
+  async function saveDecision(dec) {
+    var before = S.data.decisions[dec.productId];
+    if (dec.action === 'undo') delete S.data.decisions[dec.productId];
+    else S.data.decisions[dec.productId] = dec;
+    delete S.reasonFor[dec.productId]; delete S.errors[dec.productId];
+    rerenderLine(dec.productId);
+    try { await API.saveDecision(dec); }
+    catch (e) {
+      if (before) S.data.decisions[dec.productId] = before; else delete S.data.decisions[dec.productId];
+      rerenderLine(dec.productId);
+      toast('Not saved: ' + e.message);
+    }
+  }
+
+  function approve(id) {
+    var r = S.byId[id], qty = S.edits[id] != null ? S.edits[id] : r.qty;
+    if (!(qty > 0)) {
+      S.errors[id] = 'Enter a quantity above 0, or skip this line.'; S.expanded[id] = true; rerenderLine(id); return;
+    }
+    if (qty !== r.qty) {
+      S.reasonFor[id] = 'change'; S.expanded[id] = true; delete S.errors[id]; rerenderLine(id);
+      var sel = $main.querySelector('[data-reason="' + id + '"]'); if (sel) sel.focus();
+      return;
+    }
+    saveDecision({ productId: id, supplier: r.supplier.id, action: 'approved', qty: qty, suggested: r.qty, reason: null, at: new Date().toISOString() });
+    toast('Approved ' + fmt(qty) + ' ' + r.product.name);
+  }
+
+  function confirmReason(id, mode) {
+    var r = S.byId[id];
+    var sel = $main.querySelector('[data-reason="' + id + '"]');
+    var note = $main.querySelector('[data-note="' + id + '"]');
+    if (!sel || !sel.value) {
+      S.errors[id] = mode === 'skip' ? 'Choose why you are skipping this line.' : 'Choose why you changed the quantity.';
+      rerenderLine(id);
+      var s2 = $main.querySelector('[data-reason="' + id + '"]'); if (s2) s2.focus();
+      return;
+    }
+    var qty = mode === 'skip' ? 0 : (S.edits[id] != null ? S.edits[id] : r.qty);
+    saveDecision({
+      productId: id, supplier: r.supplier.id, action: mode === 'skip' ? 'skipped' : 'approved', qty: qty, suggested: r.qty,
+      reason: sel.value, note: note ? note.value.trim() : '', at: new Date().toISOString()
+    });
+    toast(mode === 'skip' ? 'Skipped ' + r.product.name : 'Approved ' + fmt(qty) + ' ' + r.product.name);
+  }
+
+  function approveAll(sid) {
+    var n = 0, needReason = 0;
+    S.results.forEach(function (r) {
+      if (r.supplier.id !== sid || decision(r.id)) return;
+      if (r.status !== 'runout' && r.status !== 'order') return;
+      var qty = S.edits[r.id] != null ? S.edits[r.id] : r.qty;
+      if (!(qty > 0)) return;
+      if (qty !== r.qty) { needReason++; return; }
+      var dec = { productId: r.id, supplier: sid, action: 'approved', qty: qty, suggested: r.qty, reason: null, at: new Date().toISOString() };
+      S.data.decisions[r.id] = dec; API.saveDecision(dec).catch(function (e) { toast('Not saved: ' + e.message); });
+      n++;
+    });
+    renderSupplierList(); updateCounts();
+    toast('Approved ' + n + ' line' + (n === 1 ? '' : 's') + ' for ' + firstName(S.suppliersById[sid]) + '.' +
+      (needReason ? ' ' + needReason + ' changed line' + (needReason > 1 ? 's need' : ' needs') + ' a reason first.' : ''));
+  }
+
+  // ---------- order draft ----------
+  function draftFor(sid) {
+    var sup = S.suppliersById[sid];
+    var lines = S.results.filter(function (r) { var d = decision(r.id); return r.supplier.id === sid && d && d.action === 'approved'; })
+      .map(function (r) { return { r: r, qty: decision(r.id).qty }; });
+    var no = sup.nextOrderNo ? ordinal(sup.nextOrderNo) + ' order' : 'next order';
+    var width = Math.max.apply(null, lines.map(function (l) { return l.r.product.name.length; }).concat([10])) + 2;
+    var pcs = 0, ctn = 0;
+    var body = 'Hi ' + firstName(sup) + ',\n\nPlease share the PI for our ' + no + ':\n\n' +
+      lines.map(function (l) {
+        pcs += l.qty;
+        var c = l.r.product.cartonQty ? Math.ceil(l.qty / l.r.product.cartonQty) : null;
+        if (c) ctn += c;
+        var name = l.r.product.name; while (name.length < width) name += ' ';
+        var q = fmt(l.qty); while (q.length < 8) q = ' ' + q;
+        return '  ' + name + q + ' pcs' + (c ? '   (' + c + (c === 1 ? ' carton)' : ' cartons)') : '');
+      }).join('\n') +
+      '\n\nTotal: ' + fmt(pcs) + ' pcs' + (ctn ? ', about ' + fmt(ctn) + ' cartons' : '') + '.\n' +
+      (sup.origin === 'China' && S.data.checklist.length ? '\nPlease follow our packing checklist:\n' + S.data.checklist.map(function (c) { return '- ' + c; }).join('\n') + '\n' : '') +
+      '\nThanks,\nKidDough';
+    return { sup: sup, lines: lines, subject: 'KidDough ' + no, body: body, pcs: pcs, ctn: ctn };
+  }
+
+  function openDraft(sid) {
+    var d = draftFor(sid);
+    if (!d.lines.length) { toast('Approve at least one line for ' + firstName(d.sup) + ' first.'); return; }
+    $dialog.innerHTML =
+      '<div class="dlg-head"><div><h2 id="draft-title">Order draft for ' + esc(d.sup.name) + '</h2>' +
+        '<p>' + d.lines.length + ' approved lines, ' + fmt(d.pcs) + ' pieces. Saving puts it in Gmail Drafts; you send it yourself.</p></div>' +
+        '<button type="button" class="btn quiet" data-act="close-draft" aria-label="Close">Close</button></div>' +
+      '<div class="dlg-body">' +
+        '<label class="field">To<input type="email" id="draft-to" value="' + esc(d.sup.email || '') + '" placeholder="Add ' + esc(firstName(d.sup)) + '\'s email in Products and rules"></label>' +
+        '<label class="field">Subject<input type="text" id="draft-subject" value="' + esc(d.subject) + '"></label>' +
+        '<div class="field">Message<pre class="mail-preview" id="draft-body" contenteditable="true" spellcheck="false">' + esc(d.body) + '</pre></div>' +
+        '<p class="error" id="draft-error" role="alert"></p>' +
+      '</div>' +
+      '<div class="dlg-foot"><button type="button" class="btn" data-act="copy-draft">Copy text</button>' +
+        '<button type="button" class="btn primary" data-act="save-draft" data-sup="' + d.sup.id + '">Save as Gmail draft</button></div>';
+    $dialog.showModal();
+  }
+
+  async function saveDraft(sid) {
+    var d = draftFor(sid);
+    var to = document.getElementById('draft-to').value.trim();
+    var err = document.getElementById('draft-error');
+    if (!to) { err.textContent = 'Add the supplier\'s email before saving the draft.'; document.getElementById('draft-to').focus(); return; }
+    err.textContent = '';
+    var payload = {
+      supplier: sid, to: to, subject: document.getElementById('draft-subject').value, body: document.getElementById('draft-body').innerText,
+      lines: d.lines.map(function (l) { return { productId: l.r.id, qty: l.qty }; })
+    };
+    try {
+      await API.createOrderDraft(payload);
+      $dialog.close();
+      toast(API.mode === 'sample' ? 'Saved as a draft (sample mode, nothing went to Gmail)' : 'Saved as Gmail draft');
+    } catch (e) { err.textContent = 'Not saved: ' + e.message; }
+  }
+
+  // =====================================================================
+  // Open orders
+  // =====================================================================
+  function renderOrders() {
+    var bySup = {};
+    S.data.orders.forEach(function (o) { (bySup[o.supplier] = bySup[o.supplier] || []).push(o); });
+    var linesByOrder = {};
+    S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { (linesByOrder[l.order] = linesByOrder[l.order] || []).push({ name: p.name, qty: l.qty }); }); });
+    $main.innerHTML = '<section class="day"><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></section>' +
+      S.data.suppliers.filter(function (s) { return bySup[s.id]; }).map(function (sup) {
+        return '<section class="order-group"><h2>' + esc(sup.name) + '</h2>' +
+          bySup[sup.id].sort(function (a, b) { return a.eta < b.eta ? -1 : 1; }).map(function (o) { return orderHTML(o, sup, linesByOrder[o.id] || []); }).join('') +
+        '</section>';
+      }).join('');
+  }
+
+  function orderHTML(o, sup, lines) {
+    var stages = S.data.stages[sup.origin] || S.data.stages.China;
+    var days = daysBetween(S.data.asOf, o.eta);
+    var editing = S.editingOrder === o.id;
+    var docs = DOCS.filter(function (x) { return o.docs && x[0] in o.docs; });
+    var form = '';
+    if (editing) {
+      form = '<div class="order-form">' +
+        '<label class="field">Stage<select id="of-stage">' + stages.map(function (s, i) { return '<option value="' + i + '"' + (i === o.stage ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field">Expected in Lucknow<input type="date" id="of-eta" value="' + esc(o.eta) + '"></label>' +
+        '<label class="field grow" style="flex:1;min-width:240px">Next step<input type="text" id="of-pending" value="' + esc(o.pending || '') + '"></label>' +
+        (docs.length ? '<div class="checks" role="group" aria-label="Documents received">' + docs.map(function (x) {
+          return '<label><input type="checkbox" data-doc="' + x[0] + '"' + (o.docs[x[0]] ? ' checked' : '') + '> ' + esc(x[1]) + '</label>';
+        }).join('') + '</div>' : '') +
+        '<button type="button" class="btn primary" data-act="save-order" data-id="' + o.id + '">Save update</button>' +
+        '<button type="button" class="btn quiet" data-act="cancel-order">Cancel</button></div>';
+    }
+    return '<article class="order" id="order-' + o.id + '">' +
+      '<div class="order-top"><h3>' + esc(orderLabel(o)) + '<span class="ref">' + esc(o.ref) + '</span></h3>' +
+        '<p class="eta">Lands in Lucknow about <b>' + E.fmtDate(o.eta) + '</b> (' + (days >= 0 ? 'in ' + days + ' days' : Math.abs(days) + ' days late') + ')' +
+        (o.cartons ? '. ' + fmt(o.cartons) + ' cartons' + (o.cbm ? ', ' + o.cbm + ' CBM' : '') : '') + '</p></div>' +
+      '<ol class="stages" aria-label="Progress">' + stages.map(function (s, i) {
+        return '<li class="' + (i < o.stage ? 'done' : i === o.stage ? 'now' : '') + '"' + (i === o.stage ? ' aria-current="step"' : '') + '>' + esc(s) + '</li>';
+      }).join('') + '</ol>' +
+      (docs.length ? '<div class="docs">' + docs.map(function (x) {
+        return '<span class="doc' + (o.docs[x[0]] ? ' have' : '') + '">' + esc(x[1]) + (o.docs[x[0]] ? ' received' : ' pending') + '</span>';
+      }).join('') + '</div>' : '') +
+      (o.pending ? '<p class="next"><b>Next:</b> ' + esc(o.pending) + '</p>' : '') +
+      (o.log && o.log.length ? '<p class="note-line">' + esc(o.log.join('. ')) + '.</p>' : '') +
+      (o.noLines
+        ? '<p class="note-line">The planning sheet has no product quantities for this order, so it is not counted as on order yet.</p>'
+        : lines.length ? '<details><summary>Products in this order (' + lines.length + ')</summary><ul>' +
+            lines.map(function (l) { return '<li>' + esc(l.name) + ': ' + fmt(l.qty) + '</li>'; }).join('') + '</ul></details>' : '') +
+      (editing ? form : '<div><button type="button" class="btn small" data-act="edit-order" data-id="' + o.id + '">Update status</button></div>') +
+    '</article>';
+  }
+
+  async function saveOrder(id) {
+    var o = S.ordersById[id];
+    var patch = {
+      stage: parseInt(document.getElementById('of-stage').value, 10),
+      eta: document.getElementById('of-eta').value || o.eta,
+      pending: document.getElementById('of-pending').value.trim(),
+      docs: Object.assign({}, o.docs)
+    };
+    $main.querySelectorAll('#order-' + id + ' [data-doc]').forEach(function (c) { patch.docs[c.dataset.doc] = c.checked; });
+    Object.assign(o, patch);
+    S.editingOrder = null; recompute(); render();
+    try { await API.updateOrder(id, patch); toast('Updated ' + orderLabel(o)); }
+    catch (e) { toast('Not saved: ' + e.message); }
+  }
+
+  // =====================================================================
+  // Mails: filed by order / invoice / AWB number, each one proposing updates to what it links to
+  // =====================================================================
+  var REF_KIND = { order: 'Order', newOrder: 'New PI', awb: 'AWB', amazonOrder: 'Amazon order' };
+  var PROP_TAG = { stage: 'Stage', eta: 'Arrival date', log: 'Tracking note', doc: 'Document', qty: 'PI quantities', newOrder: 'New order', rto: 'RTO status' };
+
+  function mailById(id) { return S.data.mails.filter(function (m) { return m.id === id; })[0]; }
+  function productById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0]; }
+  function returnById(id) { return (S.data.returns || []).filter(function (x) { return x.id === id; })[0]; }
+  function mstate(m) { return S.data.mailState[m.id] || {}; }
+  function mailDone(m) { return !!mstate(m).done; }
+  function propState(m, i) { var st = mstate(m); return st.props ? st.props[i] : null; }
+  function stagesFor(o) { var sup = S.suppliersById[o.supplier]; return S.data.stages[(sup && sup.origin) || 'China'] || S.data.stages.China; }
+  function catName(id) { var c = (S.data.mailCategories || []).filter(function (x) { return x[0] === id; })[0]; return c ? c[1] : id; }
+  function groupKey(m) { return m.ref && m.ref.value ? m.ref.type + ':' + m.ref.value : 'none:' + m.id; }
+  function when(iso) { return new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+
+  function groupHead(m) {
+    var r = m.ref;
+    if (!r || !r.value) return { title: 'No reference number', sub: 'Link it to an order to file it', warn: true };
+    if (r.type === 'order') {
+      var o = S.ordersById[r.link];
+      return { title: r.value, sub: o ? firstName(S.suppliersById[o.supplier]) + ', ' + orderLabel(o) : 'Order not found in tracking', warn: !o };
+    }
+    if (r.type === 'newOrder') return { title: r.value, sub: 'New PI, not in order tracking yet', warn: true };
+    var rec = returnById(r.link);
+    return { title: REF_KIND[r.type] + ' ' + r.value, sub: rec ? 'In the RTO list, ' + rec.courier : 'Not in the RTO list yet' };
+  }
+
+  function renderMail() {
+    var cats = S.data.mailCategories || [];
+    var cat = S.mailCat || 'all', q = (S.mailSearch || '').trim().toLowerCase();
+    var shown = S.data.mails.filter(function (m) {
+      if (cat !== 'all' && m.category !== cat) return false;
+      if (!q) return true;
+      return (m.subject + ' ' + m.from + ' ' + (m.ref.value || '') + ' ' + m.snippet).toLowerCase().indexOf(q) >= 0;
+    });
+    var groups = {}, keys = [];
+    shown.forEach(function (m) { var k = groupKey(m); if (!groups[k]) { groups[k] = []; keys.push(k); } groups[k].push(m); });
+    keys.forEach(function (k) { groups[k].sort(function (a, b) { return a.received < b.received ? 1 : -1; }); });
+    keys.sort(function (a, b) {
+      var ha = groupHead(groups[a][0]).warn ? 0 : 1, hb = groupHead(groups[b][0]).warn ? 0 : 1;
+      var da = groups[a].every(mailDone) ? 1 : 0, db = groups[b].every(mailDone) ? 1 : 0;
+      return (da - db) || (ha - hb) || (groups[a][0].received < groups[b][0].received ? 1 : -1);
+    });
+    if (!S.mailSel || !shown.some(function (m) { return m.id === S.mailSel; })) {
+      var first = null;
+      keys.some(function (k) { return groups[k].some(function (m) { if (!mailDone(m) && m.proposals.length) { first = m; return true; } return false; }); });
+      S.mailSel = first ? first.id : (shown[0] && shown[0].id);
+    }
+    var undone = function (c) { return S.data.mails.filter(function (m) { return (c === 'all' || m.category === c) && !mailDone(m); }).length; };
+
+    $main.innerHTML =
+      '<section class="day"><h1>Mails</h1><p class="lede">Each mail is filed under the order, invoice, AWB or Amazon order number it mentions. ' +
+        'Accept what was found and the record it links to is updated. Nothing changes until you do.' +
+        (API.mode === 'sample' ? ' These mails are examples.' : '') + '</p></section>' +
+      '<div class="maildesk">' +
+        '<nav class="mail-cats" aria-label="Mail types">' +
+          [['all', 'All mail']].concat(cats).map(function (c) {
+            return '<button type="button" data-act="mail-cat" data-cat="' + c[0] + '" aria-pressed="' + (cat === c[0]) + '">' +
+              '<span>' + esc(c[1]) + '</span><span class="n">' + (undone(c[0]) || '') + '</span></button>';
+          }).join('') +
+          '<p class="cats-note">Numbers show mails still to handle.</p>' +
+        '</nav>' +
+        '<div class="mail-list">' +
+          '<label class="field"><span class="sr-only">Search mail</span><input type="search" id="mail-search" placeholder="Search by number, sender or word" value="' + esc(S.mailSearch || '') + '"></label>' +
+          (keys.length ? keys.map(function (k) { return mailGroupHTML(groups[k]); }).join('')
+            : '<div class="empty"><h2>No mail here</h2><p>Mails of this type will show up here as they arrive.</p></div>') +
+        '</div>' +
+        '<aside class="mail-panel" aria-label="Selected mail">' + (S.mailSel ? mailPanelHTML(mailById(S.mailSel)) : '') + '</aside>' +
+      '</div>';
+  }
+
+  function mailGroupHTML(list) {
+    var h = groupHead(list[0]);
+    return '<section class="mgroup' + (h.warn ? ' warn' : '') + '">' +
+      '<header class="mgroup-head"><b>' + esc(h.title) + '</b><span>' + esc(h.sub) + '</span></header>' +
+      list.map(function (m) {
+        var tags = m.proposals.filter(function (p) { var oo = m.ref.type === 'order' ? S.ordersById[m.ref.link] : null; return !(p.kind === 'stage' && oo && oo.stage >= p.stage); })
+          .map(function (p) { return '<span class="tag">' + esc(PROP_TAG[p.kind]) + '</span>'; }).join('');
+        return '<button type="button" class="mrow' + (m.id === S.mailSel ? ' active' : '') + (mailDone(m) ? ' done' : '') + '" data-act="mail-open" data-id="' + m.id + '"' +
+          (m.id === S.mailSel ? ' aria-current="true"' : '') + '>' +
+          '<span class="dot" aria-hidden="true"></span><span class="mfrom">' + esc(m.from) + '</span><span class="mtime">' + esc(when(m.received)) + '</span>' +
+          '<span class="msub">' + esc(m.subject) + '</span>' +
+          '<span class="mtags"><span class="tag cat">' + esc(catName(m.category)) + '</span>' + tags + (mailDone(m) ? '<span class="tag">Handled</span>' : '') + '</span>' +
+        '</button>';
+      }).join('') +
+    '</section>';
+  }
+
+  function propHTML(m, p, i, o) {
+    var st = propState(m, i), what = '', extra = '';
+    var stages = o ? stagesFor(o) : null;
+    if (p.kind === 'stage' && o && o.stage >= p.stage && !st) st = 'same';
+    if (p.kind === 'stage') what = 'Move to “' + stages[p.stage] + '”' + (o ? ' (now “' + stages[o.stage] + '”)' : '');
+    if (p.kind === 'eta') {
+      what = 'Expected in Lucknow' + (o ? ' (now ' + E.fmtDate(o.eta) + ')' : '');
+      if (!st) extra = '<input type="date" data-prop-input="' + m.id + '-' + i + '" value="' + esc(p.eta) + '" aria-label="Expected in Lucknow">';
+      else what += ': ' + E.fmtDate(p.eta);
+    }
+    if (p.kind === 'log') {
+      what = 'Add to the tracking notes';
+      if (!st) extra = '<input type="text" data-prop-input="' + m.id + '-' + i + '" value="' + esc(p.text) + '" aria-label="Tracking note">';
+      else what += ': ' + p.text;
+    }
+    if (p.kind === 'doc') what = 'Mark ' + DOCS.filter(function (d) { return d[0] === p.doc; })[0][1] + ' received';
+    if (p.kind === 'newOrder') {
+      var sup = S.suppliersById[p.supplier];
+      var approvedN = S.results.filter(function (r) { var d = decision(r.id); return r.supplier.id === p.supplier && d && d.action === 'approved'; }).length;
+      what = 'Create ' + firstName(sup) + '\'s ' + p.no + ' order (' + p.ref + ') in order tracking';
+      extra = '<span class="prop-why">' + (approvedN ? 'Your ' + approvedN + ' approved ' + firstName(sup) + ' lines from today will be counted as on order.' :
+        'No ' + firstName(sup) + ' lines approved today. Approve them on the order list first, or add the quantities from the PI later.') + '</span>';
+    }
+    if (p.kind === 'rto') { var rec = returnById(m.ref.link); what = 'Set RTO status to “' + p.status + '”' + (rec ? ' (now ' + (rec.status ? '“' + rec.status + '”' : 'empty') + ')' : ''); }
+    if (p.kind === 'qty') {
+      var diff = 0;
+      var rows = p.lines.map(function (l) {
+        var prod = productById(l.productId);
+        var line = prod && (prod.onOrder || []).filter(function (x) { return o && x.order === o.id; })[0];
+        var onFile = line ? line.qty : 0, changed = onFile !== l.qty;
+        if (changed) diff++;
+        return '<tr><td>' + esc(l.name) + '</td><td class="r">' + (onFile ? fmt(onFile) : 'none') + '</td><td class="r' + (changed ? ' diff' : '') + '">' + fmt(l.qty) + '</td></tr>';
+      }).join('');
+      what = 'Quantities from the PI' + (diff ? ': ' + diff + ' differ from what is on file' : ': all match what is on file');
+      extra = '<table class="qtytable"><thead><tr><th>Product</th><th class="r">On file</th><th class="r">In PI</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    }
+    return '<div class="prop' + (st ? ' ' + st : '') + '">' +
+      '<div class="prop-top"><span class="prop-what">' + esc(what) + '</span><span class="by ' + p.by + '">' + (p.by === 'ai' ? 'Read by AI' : 'Found by rule') + '</span></div>' +
+      '<span class="prop-why">' + esc(p.why) + '</span>' + extra +
+      '<div class="prop-act">' + (st
+        ? '<span class="done-note ' + (st === 'accepted' ? 'approved' : 'skipped') + '">' + (st === 'accepted' ? 'Accepted' : st === 'same' ? 'Already at this stage, nothing to change' : 'Rejected') + '</span>'
+        : '<button type="button" class="btn approve small" data-act="prop-accept" data-id="' + m.id + '" data-i="' + i + '">Accept</button>' +
+          '<button type="button" class="btn small" data-act="prop-reject" data-id="' + m.id + '" data-i="' + i + '">Reject</button>') + '</div>' +
+      '<p class="error" id="prop-err-' + m.id + '-' + i + '" role="alert"></p>' +
+    '</div>';
+  }
+
+  function linkedHTML(m) {
+    var r = m.ref;
+    if (r && r.type === 'order' && S.ordersById[r.link]) {
+      var o = S.ordersById[r.link], sup = S.suppliersById[o.supplier], stages = stagesFor(o);
+      var lines = S.data.products.filter(function (p) { return (p.onOrder || []).some(function (l) { return l.order === o.id; }); });
+      var urgent = lines.filter(function (p) { var x = S.byId[p.id]; return x && x.status === 'runout'; }).length;
+      var docs = DOCS.filter(function (x) { return o.docs && x[0] in o.docs; });
+      return '<section class="card"><h3>Linked order: ' + esc(firstName(sup) + ', ' + orderLabel(o)) + ' <span class="ref">' + esc(o.ref) + '</span></h3>' +
+        '<div class="stagebar" role="img" aria-label="Stage ' + (o.stage + 1) + ' of ' + stages.length + ': ' + esc(stages[o.stage]) + '">' +
+          stages.map(function (s, i) { return '<span class="' + (i < o.stage ? 'done' : i === o.stage ? 'now' : '') + '" title="' + esc(s) + '"></span>'; }).join('') + '</div>' +
+        '<p class="note-line">Now: <b>' + esc(stages[o.stage]) + '</b>' + (stages[o.stage + 1] ? '. Next: ' + esc(stages[o.stage + 1]) : '') +
+          '. Lands in Lucknow about <b>' + E.fmtDate(o.eta) + '</b>.</p>' +
+        (docs.length ? '<div class="docs">' + docs.map(function (x) { return '<span class="doc' + (o.docs[x[0]] ? ' have' : '') + '">' + esc(x[1]) + '</span>'; }).join('') + '</div>' : '') +
+        '<div><p class="note-line">Tracking notes</p><ol class="log">' + ((o.log || []).length ? o.log.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') : '<li>None yet</li>') + '</ol></div>' +
+        (o.pending ? '<p class="next"><b>Next step:</b> ' + esc(o.pending) + '</p>' : '') +
+        '<p class="note-line">' + (lines.length
+          ? 'Counted as on order for ' + lines.length + ' products on the order list' + (urgent ? ', ' + urgent + ' of them marked “Will run out”' : '') + '. A new arrival date moves their bars.'
+          : 'No product quantities on this order yet, so the order list doesn’t count it.') + '</p>' +
+        '<div class="prop-act"><a class="btn small" href="#/orders">Open in Open orders</a><a class="btn small" href="#/reorder">See the order list</a></div>' +
+      '</section>';
+    }
+    if (r && (r.type === 'awb' || r.type === 'amazonOrder')) {
+      var rec = returnById(r.link);
+      return '<section class="card"><h3>Linked return</h3>' + (rec
+        ? '<dl class="kv"><dt>AWB</dt><dd>' + esc(rec.awb) + '</dd><dt>Courier</dt><dd>' + esc(rec.courier) + '</dd><dt>Amazon order</dt><dd>' + esc(rec.amazonOrder) +
+          '</dd><dt>Status</dt><dd>' + esc(rec.status || 'empty') + '</dd></dl>'
+        : '<p class="note-line">This number is not in the RTO list yet.</p>') + '</section>';
+    }
+    if (r && r.type === 'newOrder') {
+      return '<section class="card"><h3>Not in order tracking yet</h3><p class="note-line">Accepting “New order” adds ' + esc(r.value) +
+        ' to Open orders, so later mails with this number file under it automatically.</p></section>';
+    }
+    return '<section class="card"><h3>Link this mail</h3><p class="note-line">No order, invoice, AWB or Amazon order number was found. Choose the order it belongs to.</p>' +
+      '<label class="field">Order<select data-link="' + m.id + '"><option value="">Choose an order</option>' +
+      S.data.orders.map(function (x) {
+        return '<option value="' + x.id + '">' + esc(firstName(S.suppliersById[x.supplier]) + ', ' + orderLabel(x) + ' (' + x.ref + ')') + '</option>';
+      }).join('') + '</select></label>' +
+      '<p class="error" id="link-err-' + m.id + '" role="alert"></p>' +
+      '<div class="prop-act"><button type="button" class="btn primary small" data-act="link-mail" data-id="' + m.id + '">Link to this order</button></div></section>';
+  }
+
+  function mailPanelHTML(m) {
+    if (!m) return '';
+    var words = m.found.concat(m.ref.value ? [m.ref.value] : []);
+    var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
+    var props = m.proposals.map(function (p, i) { return propHTML(m, p, i, o); }).join('');
+    return '<section class="card mail-read">' +
+        '<p class="mail-meta">' + esc(m.from) + ', ' + esc(when(m.received)) + '. ' + esc(catName(m.category)) + '</p>' +
+        '<h2>' + highlight(m.subject, words) + '</h2><p>' + highlight(m.snippet, words) + '</p>' +
+        (m.attachments.length ? '<div class="attach">' + m.attachments.map(function (a) { return '<span>' + esc(a) + '</span>'; }).join('') + '</div>' : '') +
+        (m.ref.value ? '<p class="note-line">Filed under ' + esc(REF_KIND[m.ref.type]) + ' <b>' + esc(m.ref.value) + '</b>, found in the ' + (m.subject.indexOf(m.ref.value) >= 0 ? 'subject' : 'mail') + '.</p>' : '') +
+      '</section>' +
+      (props ? '<section class="card"><h3>Found in this mail</h3>' + props +
+        (!mailDone(m) ? '<div class="prop-act"><button type="button" class="btn quiet small" data-act="mail-done" data-id="' + m.id + '">Mark mail as handled</button></div>' : '') +
+        '</section>' : '') +
+      linkedHTML(m);
+  }
+
+  function highlight(text, words) {
+    var out = esc(text);
+    words.filter(Boolean).sort(function (a, b) { return b.length - a.length; }).forEach(function (w) {
+      var re = new RegExp('(' + esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')(?![^<]*>)', 'ig');
+      out = out.replace(re, '<mark>$1</mark>');
+    });
+    return out;
+  }
+
+  function setPropState(m, i, val) {
+    var st = S.data.mailState[m.id] = Object.assign({ props: {} }, S.data.mailState[m.id] || {});
+    st.props = Object.assign({}, st.props); st.props[i] = val;
+    var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
+    if (m.proposals.every(function (p, j) { return st.props[j] || (p.kind === 'stage' && o && o.stage >= p.stage); })) st.done = true;
+    return API.setMailState(m.id, st);
+  }
+
+  async function acceptProp(id, i) {
+    var m = mailById(id), p = m.proposals[i], o = m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
+    var err = document.getElementById('prop-err-' + id + '-' + i);
+    var input = $main.querySelector('[data-prop-input="' + id + '-' + i + '"]');
+    var patch = null, msg = 'Saved';
+    try {
+      if (p.kind === 'stage') { patch = { stage: p.stage }; msg = orderLabel(o) + ' moved to ' + stagesFor(o)[p.stage]; }
+      if (p.kind === 'eta') {
+        var v = input && input.value; if (!v) { err.textContent = 'Enter the expected date first.'; return; }
+        p.eta = v; patch = { eta: v }; msg = orderLabel(o) + ' now lands about ' + E.fmtDate(v) + '. The order list bars moved.';
+      }
+      if (p.kind === 'log') {
+        var t = input && input.value.trim(); if (!t) { err.textContent = 'Write the note first, or reject it.'; return; }
+        p.text = t; patch = { log: (o.log || []).concat([t]) }; msg = 'Note added to ' + orderLabel(o);
+      }
+      if (p.kind === 'doc') { patch = { docs: Object.assign({}, o.docs) }; patch.docs[p.doc] = true; msg = DOCS.filter(function (d) { return d[0] === p.doc; })[0][1] + ' marked received'; }
+      if (p.kind === 'qty') {
+        p.lines.forEach(function (l) {
+          var prod = productById(l.productId); if (!prod) return;
+          prod.onOrder = prod.onOrder || [];
+          var line = prod.onOrder.filter(function (x) { return x.order === o.id; })[0];
+          if (line) { line.qty = l.qty; line.desk = true; } else prod.onOrder.push({ order: o.id, qty: l.qty, desk: true });
+        });
+        await API.updateOrder(o.id, { lines: p.lines.map(function (l) { return { productId: l.productId, qty: l.qty }; }) });
+        msg = 'PI quantities saved to ' + orderLabel(o) + '. The order list now counts them.';
+      }
+      if (p.kind === 'newOrder') {
+        var sup = S.suppliersById[p.supplier];
+        var order = { id: p.supplier + '-' + String(p.no).replace(/\D/g, ''), supplier: p.supplier, no: p.no, ref: p.ref, stage: 0,
+          eta: E.addMonths(S.data.asOf, sup.leadMonths), docs: { insurance: false, hdfc: false, tlx: false, pl: false, boe: false, ewaybill: false },
+          pending: 'Check PI quantities and prices against the approved list', log: ['PI received ' + E.fmtDate(m.received.slice(0, 10))] };
+        var lines = S.results.filter(function (r) { var d = decision(r.id); return r.supplier.id === p.supplier && d && d.action === 'approved'; })
+          .map(function (r) { return { productId: r.id, qty: decision(r.id).qty }; });
+        S.data.orders.push(order);
+        lines.forEach(function (l) { var prod = productById(l.productId); prod.onOrder = (prod.onOrder || []).concat([{ order: order.id, qty: l.qty, desk: true }]); });
+        if (sup.nextOrderNo) sup.nextOrderNo++;
+        m.ref = { type: 'order', value: p.ref, link: order.id };
+        S.data.mailState[m.id] = Object.assign(S.data.mailState[m.id] || {}, { ref: m.ref });
+        await API.createOrder(order, lines);
+        msg = firstName(sup) + '\'s ' + p.no + ' order created' + (lines.length ? ' with ' + lines.length + ' lines on order' : '');
+      }
+      if (p.kind === 'rto') {
+        var rec = returnById(m.ref.link); rec.status = p.status;
+        await API.updateReturn(rec.id, { status: p.status }); msg = 'RTO status updated for ' + m.ref.value;
+      }
+      if (patch) { Object.assign(o, patch); await API.updateOrder(o.id, patch); }
+      await setPropState(m, i, 'accepted');
+      recompute(); renderMail(); updateCounts(); toast(msg);
+    } catch (e) { if (err) err.textContent = 'Not saved: ' + e.message; }
+  }
+
+  async function rejectProp(id, i) {
+    var m = mailById(id);
+    await setPropState(m, i, 'rejected'); renderMail(); updateCounts();
+  }
+
+  async function markMailDone(id) {
+    var m = mailById(id);
+    S.data.mailState[id] = Object.assign({ props: {} }, S.data.mailState[id] || {}, { done: true });
+    await API.setMailState(id, S.data.mailState[id]); renderMail(); updateCounts(); toast('Mail marked as handled');
+  }
+
+  async function linkMail(id) {
+    var sel = $main.querySelector('[data-link="' + id + '"]');
+    if (!sel || !sel.value) { document.getElementById('link-err-' + id).textContent = 'Choose the order this mail belongs to.'; return; }
+    var m = mailById(id), o = S.ordersById[sel.value];
+    m.ref = { type: 'order', value: o.ref, link: o.id };
+    if (!m.proposals.length) {
+      m.proposals = [
+        { kind: 'doc', doc: 'pl', by: 'rule', why: '“packing list” in the subject' },
+        { kind: 'log', text: 'Packing list received ' + E.fmtDate(m.received.slice(0, 10)), by: 'rule', why: 'mail date' }
+      ];
+    }
+    S.data.mailState[id] = Object.assign(S.data.mailState[id] || {}, { ref: m.ref, proposals: m.proposals });
+    renderMail();
+    try { await API.setMailState(id, S.data.mailState[id]); toast('Filed under ' + o.ref + '. Future mails will need the number to file by themselves.'); }
+    catch (e) { toast('Not saved: ' + e.message); }
+  }
+
+  // =====================================================================
+  // Products and rules
+  // =====================================================================
+  function renderSettings() {
+    var R = S.data.rules;
+    var q = S.productSearch.trim().toLowerCase();
+    var prods = S.data.products;
+    $main.innerHTML = '<section class="day"><h1>Products and rules</h1><p class="lede">The numbers the order list works from. Change them here and the list updates straight away.</p></section>' +
+
+      '<section class="panel"><h2>Rules</h2><p>Applied to every product.</p><div class="rules">' +
+        '<label class="field">Safety cut on stock (%)<input type="number" min="0" max="50" step="1" data-rule="stockSafetyCut" value="' + Math.round(R.stockSafetyCut * 100) + '"></label>' +
+        '<label class="field">Extra on recent sales (%)<input type="number" min="0" max="100" step="1" data-rule="salesBuffer" value="' + Math.round(R.salesBuffer * 100) + '"></label>' +
+        '<label class="field">Months shown on the bars<input type="number" min="3" max="12" step="1" data-rule="horizonMonths" value="' + (R.horizonMonths || 6) + '"></label>' +
+      '</div></section>' +
+
+      '<section class="panel"><h2>Suppliers</h2><p>Lead time is how long an order takes from placing it to reaching Lucknow. Target is how many months of stock an order should bring you up to.</p>' +
+      '<div class="table-wrap"><table class="table"><thead><tr><th>Supplier</th><th>From</th><th>Lead time (months)</th><th>Target (months)</th><th>Order email</th></tr></thead><tbody>' +
+      S.data.suppliers.map(function (s) {
+        return '<tr><td>' + esc(s.name) + (s.note ? '<span class="warn">' + esc(s.note) + '</span>' : '') + '</td>' +
+          '<td><select data-sup="' + s.id + '" data-k="origin"><option' + (s.origin === 'China' ? ' selected' : '') + '>China</option><option' + (s.origin === 'India' ? ' selected' : '') + '>India</option></select></td>' +
+          '<td><input type="number" min="0.5" step="0.5" data-sup="' + s.id + '" data-k="leadMonths" value="' + s.leadMonths + '"></td>' +
+          '<td><input type="number" min="0.5" step="0.1" data-sup="' + s.id + '" data-k="targetMonths" value="' + s.targetMonths + '"></td>' +
+          '<td><input type="email" data-sup="' + s.id + '" data-k="email" value="' + esc(s.email || '') + '" placeholder="name@supplier.com"></td></tr>';
+      }).join('') + '</tbody></table></div></section>' +
+
+      '<section class="panel"><h2>Products</h2><p>Leave a box empty to use the supplier\'s setting. Use "Demand change" for a temporary rise or fall, such as bed rails +20% until 31 Jan.</p>' +
+      '<label class="field search" style="margin-bottom:10px"><span class="sr-only">Find a product</span><input type="search" id="product-search" placeholder="Find a product" value="' + esc(S.productSearch) + '"></label>' +
+      '<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th>Supplier</th><th>Your estimate a month</th><th>Pack multiple</th><th>Minimum</th><th>Target (months)</th><th>Demand change (%)</th><th>Until</th><th>Active</th></tr></thead><tbody>' +
+      prods.map(function (p) {
+        var o = p.override || {};
+        var key = (p.name + ' ' + (p.asin || '')).toLowerCase();
+        return '<tr data-name="' + esc(key) + '"' + (q && key.indexOf(q) < 0 ? ' hidden' : '') + '><td>' + esc(p.name) + '<span class="sub">' + esc(p.asin || p.code || '') + '</span></td><td>' + esc(firstName(S.suppliersById[p.supplier])) + '</td>' +
+          '<td><input type="number" min="0" data-prod="' + p.id + '" data-k="manualMonthly" value="' + (p.manualMonthly == null ? '' : p.manualMonthly) + '"' +
+            (API.mode === 'sheet' ? ' readonly title="Comes from the Google Sheet. Change it there."' : '') + '></td>' +
+          '<td><input type="number" min="1" data-prod="' + p.id + '" data-k="roundTo" value="' + (p.roundTo || '') + '"></td>' +
+          '<td><input type="number" min="1" data-prod="' + p.id + '" data-k="minQty" value="' + (p.minQty || '') + '"></td>' +
+          '<td><input type="number" min="0.5" step="0.1" data-prod="' + p.id + '" data-k="targetMonths" value="' + (p.targetMonths || '') + '"></td>' +
+          '<td><input type="number" step="5" data-prod="' + p.id + '" data-k="pct" value="' + (o.pct || '') + '"></td>' +
+          '<td><input type="date" data-prod="' + p.id + '" data-k="until" value="' + esc(o.until || '') + '"></td>' +
+          '<td><input type="checkbox" data-prod="' + p.id + '" data-k="active"' + (p.active === false ? '' : ' checked') + ' aria-label="' + esc(p.name) + ' is active"></td></tr>';
+      }).join('') + '</tbody></table></div></section>' +
+
+      (API.mode === 'sheet'
+        ? '<section class="panel"><h2>Where the numbers come from</h2><p>Simulation mode: estimates, stock, order quantities and sales are read from the Google Sheet “' +
+          esc((S.data.sheet || {}).title) + '” every ' + Math.max(30, Number(API.config.refreshSeconds) || 120) +
+          ' seconds. Change them in the sheet, not here. Lead times, targets, pack sizes and arrival dates stay on this page.</p></section>'
+        : '<section class="panel"><h2>Data uploads</h2><p>Until the Amazon report is fetched automatically, upload the latest file here. The order list uses the newest upload.</p><div class="sources">' +
+      S.data.sources.map(function (s) {
+        return '<div class="source"><div><b>' + esc(s.name) + '</b><span class="sub">' + esc(s.note) + '</span></div>' +
+          '<span>Last updated ' + E.fmtDate(s.updated) + ' (' + daysBetween(s.updated, S.data.asOf) + (daysBetween(s.updated, S.data.asOf) === 1 ? ' day' : ' days') + ' before today)</span>' +
+          '<label class="btn small">Upload file<input type="file" class="sr-only" accept=".csv,.txt,.tsv,.xlsx" data-upload="' + s.id + '"></label></div>';
+      }).join('') + '</div></section>') +
+
+      '<div class="save-bar"><p class="error" role="alert" style="margin-right:auto">' + esc(S.settingsError) + '</p>' +
+        '<button type="button" class="btn primary" data-act="save-settings">Save changes</button></div>';
+  }
+
+  function num(v) { if (v === '' || v == null) return null; var n = Number(v); return isFinite(n) ? n : null; }
+
+  async function saveSettings() {
+    var R = S.data.rules, bad = false;
+    $main.querySelectorAll('[data-rule]').forEach(function (i) {
+      var v = num(i.value); if (v == null) { bad = true; return; }
+      R[i.dataset.rule] = i.dataset.rule === 'horizonMonths' ? Math.round(v) : v / 100;
+    });
+    $main.querySelectorAll('[data-sup]').forEach(function (i) {
+      if (i.tagName === 'BUTTON') return;
+      var s = S.suppliersById[i.dataset.sup], k = i.dataset.k;
+      if (k === 'origin' || k === 'email') { s[k] = i.value.trim(); return; }
+      var v = num(i.value); if (!(v > 0)) { bad = true; return; } s[k] = v;
+    });
+    var byId = {}; S.data.products.forEach(function (p) { byId[p.id] = p; });
+    $main.querySelectorAll('[data-prod]').forEach(function (i) {
+      var p = byId[i.dataset.prod], k = i.dataset.k;
+      if (k === 'active') { p.active = i.checked; return; }
+      if (k === 'pct' || k === 'until') {
+        p.override = p.override || {};
+        p.override[k] = k === 'pct' ? num(i.value) : (i.value || null);
+        if (!p.override.pct) p.override = null;
+        return;
+      }
+      p[k] = num(i.value);
+    });
+    if (bad) { S.settingsError = 'Every rule, lead time and target needs a number above 0.'; renderSettings(); return; }
+    S.settingsError = '';
+    recompute(); updateCounts();
+    try {
+      await API.saveSettings({ rules: R, suppliers: S.data.suppliers, products: S.data.products });
+      toast('Changes saved. The order list now uses them.');
+    } catch (e) { toast('Not saved: ' + e.message); }
+  }
+
+  async function upload(sourceId, file) {
+    var src = S.data.sources.filter(function (s) { return s.id === sourceId; })[0];
+    try {
+      var res = await API.upload(sourceId, file);
+      if (res && res.updated) src.updated = res.updated;
+      renderChrome(); renderSettings();
+      toast('Uploaded ' + file.name + ' for ' + src.name + (API.mode === 'sample' ? ' (sample mode, numbers unchanged)' : ''));
+    } catch (e) { toast('Upload failed: ' + e.message); }
+  }
+
+  // =====================================================================
+  // Events
+  // =====================================================================
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-act], [data-filter]');
+    if (!el) return;
+    if (el.dataset.filter) { S.filter = el.dataset.filter; renderReorder(); return; }
+    var id = el.dataset.id, sid = el.dataset.sup;
+    switch (el.dataset.act) {
+      case 'toggle': S.expanded[id] = !S.expanded[id]; rerenderLine(id); break;
+      case 'approve': approve(id); break;
+      case 'skip': S.reasonFor[id] = 'skip'; S.expanded[id] = true; delete S.errors[id]; rerenderLine(id);
+        var sel = $main.querySelector('[data-reason="' + id + '"]'); if (sel) sel.focus(); break;
+      case 'confirm-skip': confirmReason(id, 'skip'); break;
+      case 'confirm-change': confirmReason(id, 'change'); break;
+      case 'cancel-reason': delete S.reasonFor[id]; delete S.errors[id]; rerenderLine(id); break;
+      case 'undo': saveDecision({ productId: id, action: 'undo' }); break;
+      case 'approve-all': approveAll(sid); break;
+      case 'draft': openDraft(sid); break;
+      case 'close-draft': $dialog.close(); break;
+      case 'copy-draft':
+        var txt = document.getElementById('draft-subject').value + '\n\n' + document.getElementById('draft-body').innerText;
+        (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject(new Error('blocked')))
+          .then(function () { toast('Copied'); }, function () { toast('Copy is blocked here. Select the text and copy it.'); });
+        break;
+      case 'save-draft': saveDraft(sid); break;
+      case 'edit-order': S.editingOrder = id; renderOrders(); break;
+      case 'cancel-order': S.editingOrder = null; renderOrders(); break;
+      case 'save-order': saveOrder(id); break;
+      case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMail(); break;
+      case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
+      case 'prop-accept': acceptProp(id, parseInt(el.dataset.i, 10)); break;
+      case 'prop-reject': rejectProp(id, parseInt(el.dataset.i, 10)); break;
+      case 'mail-done': markMailDone(id); break;
+      case 'link-mail': linkMail(id); break;
+      case 'save-settings': saveSettings(); break;
+      case 'read-sheet': readSheet(true); break;
+      case 'reset-sample':
+        API.resetSample().then(function () { location.reload(); }); break;
+    }
+  });
+
+  document.addEventListener('change', function (ev) {
+    var t = ev.target;
+    if (t.dataset && t.dataset.act === 'qty') {
+      var id = t.dataset.id, r = S.byId[id], v = Math.max(0, Math.round(Number(t.value) || 0));
+      if (v === r.qty) delete S.edits[id]; else S.edits[id] = v;
+      if (S.reasonFor[id] === 'change' && v === r.qty) delete S.reasonFor[id];
+      t.classList.toggle('changed', v !== r.qty);
+      // redraw a moment later, so a click on Approve right after typing still lands
+      scheduleRender();
+    }
+    if (t.dataset && t.dataset.upload && t.files && t.files[0]) upload(t.dataset.upload, t.files[0]);
+  });
+
+  document.addEventListener('input', function (ev) {
+    if (ev.target.id === 'line-search') { S.search = ev.target.value; renderSupplierList(); }
+    if (ev.target.id === 'mail-search') {
+      S.mailSearch = ev.target.value; var pos = ev.target.selectionStart; renderMail();
+      var ms = document.getElementById('mail-search'); ms.focus(); ms.setSelectionRange(pos, pos);
+    }
+    if (ev.target.id === 'product-search') {
+      // hide rows instead of redrawing, so unsaved edits in the table are kept
+      S.productSearch = ev.target.value;
+      var q = S.productSearch.trim().toLowerCase();
+      $main.querySelectorAll('tr[data-name]').forEach(function (tr) { tr.hidden = !!q && tr.dataset.name.indexOf(q) < 0; });
+    }
+  });
+
+  $dialog.addEventListener('click', function (ev) { if (ev.target === $dialog) $dialog.close(); });
+
+  boot();
+})();

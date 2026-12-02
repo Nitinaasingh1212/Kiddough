@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KidDough reorder desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <!-- Live mode: uncomment and point at your server. Leave commented to use the sample data.
+  <script>window.REORDER_API_BASE = 'https://reorder.kiddough.in/api';</script>
+  -->
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <a class="brand" href="#/reorder">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>KidDough <b>reorder desk</b></span>
+    </a>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#/reorder" data-view="reorder">Today's order list <span class="count" id="count-reorder"></span></a>
+      <a href="#/orders" data-view="orders">Open orders <span class="count" id="count-orders"></span></a>
+      <a href="#/mail" data-view="mail">Mails <span class="count" id="count-mail"></span></a>
+      <a href="#/settings" data-view="settings">Products and rules</a>
+    </nav>
+    <ul class="freshness" id="freshness" aria-label="When each data source was last updated"></ul>
+  </header>
+
+  <div class="mode-banner" id="mode-banner" hidden></div>
+
+  <main id="main" tabindex="-1">
+    <p class="loading">Loading today's numbers…</p>
+  </main>
+
+  <dialog id="draft-dialog" aria-labelledby="draft-title"></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/sheet.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
