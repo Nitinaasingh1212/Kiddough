@@ -127,6 +127,10 @@ main:focus { outline: none; }
 }
 .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
 .chip .n { font-weight: 600; }
+.chip.dim { opacity: 0.55; }
+.chip.dim:hover { opacity: 1; }
+.search-note { margin: 0 0 14px; color: var(--ink-2); }
+.search-note b { color: var(--ink); font-weight: 600; }
 .search { width: 260px; }
 
 .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 0 0 18px; }

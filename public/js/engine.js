@@ -102,7 +102,7 @@
       if (s.etaM > end + 0.01) gaps.push({ from: end, to: s.etaM, before: s.order });
       var start = Math.max(end, s.etaM);
       var to = start + s.qty / perMonth;
-      segs.push({ kind: 'incoming', from: start, to: to, order: s.order });
+      segs.push({ kind: 'incoming', from: start, to: to, order: s.order, qty: s.qty });
       end = to;
     });
     var coverEnd = end, newGap = null, newSeg = null;

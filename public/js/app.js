@@ -255,15 +255,19 @@
 
   function visibleRows() {
     var f = FILTERS.filter(function (x) { return x[0] === S.filter; })[0][2];
-    var q = S.search.trim().toLowerCase();
+    var q = searchText();
     return S.results.filter(function (r) {
+      // a search looks through every product, whichever filter is on, so a product that moved
+      // to another filter (say Enough stock, after a sheet change) is still found
+      if (q) {
+        var p = r.product;
+        return [p.name, p.asin, p.code].some(function (v) { return v && String(v).replace(/\s+/g, ' ').toLowerCase().indexOf(q) >= 0; });
+      }
       // decided lines stay visible under "Needs ordering" so she can undo them
-      var match = f(r) || (S.filter === 'need' && !!decision(r.id));
-      if (!match) return false;
-      if (q && r.product.name.toLowerCase().indexOf(q) < 0 && (r.product.asin || '').toLowerCase().indexOf(q) < 0) return false;
-      return true;
+      return f(r) || (S.filter === 'need' && !!decision(r.id));
     });
   }
+  function searchText() { return S.search.replace(/\s+/g, ' ').trim().toLowerCase(); }
 
   var pendingRender = null;
   function scheduleRender() {
@@ -285,10 +289,18 @@
 
   function renderSupplierListInner(box) {
     var rows = visibleRows();
+    var searching = !!searchText();
+    var filterName = FILTERS.filter(function (x) { return x[0] === S.filter; })[0][1];
+    document.querySelectorAll('.filters .chip').forEach(function (c) { c.classList.toggle('dim', searching); });
     if (!rows.length) {
-      box.innerHTML = '<div class="empty"><h2>No products match</h2><p>Try another filter or clear the search.</p></div>';
+      box.innerHTML = searching
+        ? '<div class="empty"><h2>No product matches “' + esc(S.search.trim()) + '”</h2><p>Search looks at every product name, ASIN and code.</p></div>'
+        : '<div class="empty"><h2>No products match</h2><p>Try another filter.</p></div>';
       return;
     }
+    var note = searching
+      ? '<p class="search-note">' + rows.length + ' of all ' + S.results.length + ' products match. Clear the search to go back to <b>' + esc(filterName) + '</b>.</p>'
+      : '';
     var groups = {};
     rows.forEach(function (r) { (groups[r.supplier.id] = groups[r.supplier.id] || []).push(r); });
     var order = Object.keys(groups).sort(function (a, b) {
@@ -296,7 +308,7 @@
       var rb = groups[b].filter(function (r) { return r.status === 'runout'; }).length;
       return rb - ra || groups[b].length - groups[a].length;
     });
-    box.innerHTML = order.map(function (sid) { return supplierBlock(S.suppliersById[sid], groups[sid]); }).join('');
+    box.innerHTML = note + order.map(function (sid) { return supplierBlock(S.suppliersById[sid], groups[sid]); }).join('');
   }
 
   function supplierTotals(sup) {
@@ -362,7 +374,7 @@
     if (!r.timeline) return '<p class="runway-note">Add a sales estimate in Products and rules to see this timeline.</p>';
     var H = S.data.rules.horizonMonths || 6, tl = r.timeline, per = r.demand.perMonth;
     function pct(m) { return Math.max(0, Math.min(100, m / H * 100)); }
-    var segs = tl.segs.map(function (s) { return { kind: s.kind, from: s.from, to: s.to, order: s.order }; })
+    var segs = tl.segs.map(function (s) { return { kind: s.kind, from: s.from, to: s.to, order: s.order, qty: s.qty }; })
       .concat(tl.gaps.map(function (g) { return { kind: 'gap', from: g.from, to: g.to }; }));
     if (qty > 0) {
       if (r.lead > tl.coverEnd + 0.01) segs.push({ kind: 'gap', from: tl.coverEnd, to: r.lead });
@@ -376,7 +388,8 @@
       (r.firstOut ? '. Runs out around ' + E.fmtDate(r.firstOut) : '') + '.';
     var html = segs.filter(function (s) { return s.to > s.from + 0.001 && s.from < H; }).map(function (s) {
       var o = s.order ? S.ordersById[s.order] : null;
-      var title = s.kind === 'stock' ? 'In stock now' : s.kind === 'incoming' ? (o ? orderLabel(o) + ', lands ' + E.fmtDate(o.eta) : 'On order')
+      var pcs = s.qty ? ': ' + E.fmt(s.qty) + (s.qty === 1 ? ' piece' : ' pieces') : '';
+      var title = s.kind === 'stock' ? 'In stock now' : s.kind === 'incoming' ? (o ? orderLabel(o) + pcs + ', lands ' + E.fmtDate(o.eta) : 'On order' + pcs)
         : s.kind === 'gap' ? 'No stock' : 'This order';
       return '<span class="seg ' + s.kind + '" style="left:' + pct(s.from).toFixed(2) + '%;width:' + (pct(s.to) - pct(s.from)).toFixed(2) + '%" title="' + esc(title) + '"></span>';
     }).join('');
@@ -1101,7 +1114,7 @@
   document.addEventListener('click', function (ev) {
     var el = ev.target.closest('[data-act], [data-filter]');
     if (!el) return;
-    if (el.dataset.filter) { S.filter = el.dataset.filter; renderReorder(); return; }
+    if (el.dataset.filter) { S.filter = el.dataset.filter; S.search = ''; renderReorder(); return; }
     var id = el.dataset.id, sid = el.dataset.sup;
     switch (el.dataset.act) {
       case 'toggle': S.expanded[id] = !S.expanded[id]; rerenderLine(id); break;
