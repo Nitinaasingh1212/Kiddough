@@ -12,7 +12,7 @@
 window.REORDER_CONFIG = {
   mode: 'sheet',
   sheetUrl: 'https://script.google.com/macros/s/AKfycbyfTNA8bG7PtQ4IowL1PMKCQs9iDZ_gP4T1tLH2bjLkfRS6iBkjrbQHVFMjM7MjtCtCnA/exec',          // the web app URL from Apps Script, ending in /exec
-  sheetToken: '',        // the same text as TOKEN in Code.gs
+  sheetToken: 'qawsedrftgyhujikolpazsxdcfvgbhnjmkl',   // the same text as TOKEN in Code.gs
   refreshSeconds: 120,   // how often to read the sheet again
   asOf: '2026-12-01'     // fixed date so results match the Simulation tests sheet; set to null to use today
 };
