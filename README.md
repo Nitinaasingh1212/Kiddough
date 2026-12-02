@@ -1,32 +1,34 @@
-# KidDough reorder desk (frontend)
+# KidDough reorder desk
 
-A static website for the person who places supplier orders. Every morning it shows what to order from each supplier, why, and when stock runs out. She approves, changes or skips each line, and the approved lines become an order mail draft. Two more screens track open orders and match supplier mails to them.
+A website for the person who places supplier orders. Every morning it shows what to order from each supplier, why, and when stock runs out. She approves, changes or skips each line, and the approved lines become an order mail draft. Two more screens track open orders and match supplier mails to them.
 
-No framework and no build step: plain HTML, CSS and JavaScript. Put the folder on any web server.
+It reads the Google Sheet the on-ground team keeps, and writes the desk's order updates back to it. The site is plain HTML, CSS and JavaScript with no build step, served by a small Cloudflare Worker.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `index.html` | The page shell: top bar, tabs, dialog. Set `REORDER_API_BASE` here for live mode. |
-| `css/styles.css` | All styling. Colours are at the top (`--kraft`, `--sea`, …). |
-| `js/engine.js` | The reorder calculation. Runs in the browser and in Node, so your server can send the daily email with the same numbers. |
-| `js/config.js` | Which mode the site runs in, plus the Google Sheet link and token for the simulation. The only file you edit to switch modes. |
-| `js/api.js` | The only place that talks to the server. Sample mode uses `data.js`; sheet mode reads the Google Sheet; live mode calls your API. |
-| `js/sheet.js` | Sheet mode: turns the rows from the Google Sheet into stock, sales and open-order numbers. |
-| `js/app.js` | The four screens and their buttons. |
-| `js/data.js` | Sample data built from your inventory sheet on 1 Dec 2026: products, suppliers, rules, order stages and mails. Sheet mode still uses it for everything the sheet does not hold. |
-| `apps-script/Code.gs` | The small script that goes inside the Google Sheet and hands its numbers to the website. |
+| `public/index.html` | The page shell: top bar, tabs, dialog. |
+| `public/css/styles.css` | All styling. Colours are at the top (`--kraft`, `--sea`, …). |
+| `public/js/config.js` | Which mode the site runs in. The only file you edit to switch. |
+| `public/js/engine.js` | The reorder calculation. Runs in the browser and in Node, so a server can send the daily email with the same numbers. |
+| `public/js/api.js` | The only place that talks to a server: sample data, the sheet through the Worker, or a future API. |
+| `public/js/sheet.js` | Turns the rows from the Google Sheet into stock, sales and open orders. |
+| `public/js/app.js` | The four screens and their buttons. |
+| `public/js/data.js` | Products, suppliers, rules, order stages and sample mails, built from her inventory sheet on 1 Dec 2026. |
+| `worker/index.js` | The Cloudflare Worker: serves `public/`, reads and writes the sheet, keeps the sheet's token secret, and checks who is signed in. |
+| `wrangler.jsonc` | Cloudflare's settings for the Worker. Cloudflare reads it on every push to `main`. |
+| `apps-script/Code.gs` | The script inside the Google Sheet: hands the numbers to the Worker and makes the changes it is sent. |
 
 ## Try it
 
-Open `index.html` in a browser, or serve the folder:
+Sample mode needs nothing: set `mode: 'sample'` in `public/js/config.js`, then serve the folder:
 
 ```
-python3 -m http.server 8000      # then open http://localhost:8000
+cd public && python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
-In sample mode, approvals and changes are kept in that browser only. Use "Reset sample data" in the yellow bar to start again.
+To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` next to `wrangler.jsonc` with `SHEET_URL=…` and `SHEET_TOKEN=…`, then run `npx wrangler dev`. Writes need a signed-in person, which only Cloudflare Access provides, so locally send the header `Cf-Access-Authenticated-User-Email: you@example.com` (a browser extension can add it).
 
 ## Screens
 
@@ -64,60 +66,68 @@ Lead time and target are set per supplier and can be overridden per product.
 
 ## Simulation website (Google Sheet)
 
-In sheet mode the site reads the numbers straight from the Google Sheet, so a change the ground team makes in the sheet shows on the site within two minutes, with no copying.
+The site reads the Google Sheet through the Worker every two minutes, so a change the ground team makes shows up on the site with no copying. When someone on the desk saves an order update on the site, it is written back to the sheet under their name.
 
 | Comes from the Google Sheet | Still comes from `data.js` |
 |---|---|
-| Lucknow stock, Amazon stock, your estimate a month (Final Manage Inventory) | Products and their pack sizes, minimums and overrides |
-| Ordered quantities in the four order columns (Final Manage Inventory) | Suppliers, lead times and targets |
-| Last 30 days of sales (Copy of Final Manage Inventory, Amazon FBA Report) | Order stages and arrival dates, mails, returns |
+| Lucknow stock, Amazon stock, her estimate a month (Final Manage Inventory) | Products and their pack sizes, minimums and overrides |
+| Quantities in the four order columns J to M (Final Manage Inventory) | Suppliers, lead times and targets |
+| Last 30 days of sales (Copy of Final Manage Inventory, Amazon FBA Report) | Sample mails and returns |
 | Sales trend (Amazon FBA Report, Daily Open Sale) | |
+| Open orders' stage, expected date, next step, documents and notes (Desk orders tab) | |
 
-Approvals, changes and skips stay in the browser, as in sample mode.
+Approvals on the order list and mail states still stay in each browser.
 
-### Step 1: put the script in the sheet (5 minutes)
+### What the website writes to the sheet
 
-1. Open the Google Sheet, then **Extensions → Apps Script**.
-2. Delete what is there, paste all of `apps-script/Code.gs`, and change `TOKEN` to a long random text (for example from `openssl rand -hex 16`).
-3. Save, choose `testFeed` in the toolbar and press **Run**. Allow the access it asks for. The log should say "OK:" with the number of rows it read.
-4. **Deploy → New deployment → Web app**. Execute as: **Me**. Who has access: **Anyone**. Copy the web app URL (it ends in `/exec`).
-5. In the sheet, **File → Settings → Time zone**: pick (GMT+05:30) India Standard Time, so the read times are right.
+| On the website | In the Google Sheet |
+|---|---|
+| Accept a mail with a new PI (Mails) | The approved quantities go into a free order column (J to M) for that supplier, and its title becomes "order 26". A row "26th/JC20261201AN" is added to **order tracking**, and a row to **Desk orders**. |
+| Update status, or accept a stage, date, document or note from a mail | A dated line is added to the order's Status cell in **order tracking**, for example "- 2 Dec: Stage: Booked. Expected in Lucknow 20 Jan (snuggles, website)". Her notes above it stay as they are. **Desk orders** gets the new stage and date. |
+| Accept PI quantities from a mail | The quantities in that order's column, if the cells still hold what the website saw. |
+| Mark arrived in Lucknow (Open orders) | She types what was counted. Each count is added to **Current in lko**, the order column is cleared, and the order moves to the archive tabs. |
 
-If you edit `Code.gs` later, use **Deploy → Manage deployments → Edit → Version: New version**. Saving alone does not change the running copy, and a new deployment gives a new URL.
+Nothing is deleted. A finished order moves, unchanged, from **order tracking** to **order tracking archive**, and from **Desk orders** to **Desk orders archive**, with who archived it, when, and what was counted. Rows in the same order column that the website doesn't know about are left in place and named in the message, for the team to count by hand.
 
-### Step 2: point the site at it
+Safety checks:
+- **One change at a time.** Writes take a lock, so two people can't write over each other.
+- **Check before writing.** The website sends the values it saw. If the sheet changed in the meantime, nothing is written and the message says which cells changed. This is what stops an arrival being added twice when the ground team has already typed the new Lucknow total.
+- **Rows are found by name, not position.** Items are matched by column C within the supplier's own rows, and orders by PI number or order number. Inserting or sorting rows is safe.
+- **Formulas stay hers.** The script never writes to H, I or N.
+- **Everything is logged.** Every changed cell goes to the **Desk log** tab: when, who, which cell, old value, new value. Google's File → Version history is a second safety net.
 
-In `js/config.js`:
+### Step 1: put the script in the sheet
 
-```js
-mode: 'sheet',
-sheetUrl: 'https://script.google.com/macros/s/…/exec',
-sheetToken: 'the same text as TOKEN in Code.gs',
-refreshSeconds: 120,
-asOf: '2026-12-01'   // keep this while running the Simulation tests; set to null to use today's date
-```
+1. Open the Google Sheet, then **Extensions → Apps Script**. Replace everything in Code.gs with `apps-script/Code.gs`.
+2. **Project Settings** (gear icon) → **Script properties** → **Add script property**: `TOKEN` = a long random text, for example from `openssl rand -hex 24`. Keeping it there means pasting a newer Code.gs never resets it.
+3. Save, choose `testFeed` in the toolbar and press **Run**. The log should say "OK:" with the number of rows it read.
+4. The first time: **Deploy → New deployment → Web app**. Execute as: **Me**. Who has access: **Anyone**. Copy the web app URL (it ends in `/exec`).
+   After that, to update it: **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. The URL stays the same. Saving alone does not change the running copy.
+5. **File → Settings → Time zone**: (GMT+05:30) India Standard Time, so dates in the notes are right.
 
-Open the site. The yellow bar at the top says when the sheet was last read and lists any rows in the sheet that the site doesn't know yet. "Read the sheet now" reads it at once.
+The script adds four tabs the first time it needs them: Desk orders, Desk orders archive, order tracking archive and Desk log.
 
-### Step 3: host it
+### Step 2: host it on Cloudflare
 
-The site is plain files, so any static host works. What matters is who can see it: `data.js` holds the client's product list and numbers, and `config.js` holds the sheet link and token. Anyone who can open the site can read both.
+1. **Workers & Pages → Create → Import a repository**, and pick this repo. Cloudflare reads `wrangler.jsonc`, and every push to `main` redeploys. If a build fails, check **Settings → Build** has the deploy command `npx wrangler deploy`.
+2. **Settings → Variables and Secrets**, add two of type **Secret**:
+   - `SHEET_URL`: the web app URL from step 1
+   - `SHEET_TOKEN`: the same text as `TOKEN` in the script properties
+3. **Access** tab: turn on Cloudflare Access for all traffic and allow your team's emails. Do this before step 4. Writes are refused without a signed-in person.
+4. **Domains** tab: turn on `workers.dev`. That address is the site.
+5. Optional, recommended before real data: add `ACCESS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `ACCESS_AUD` (the Audience tag of the Access application, under Zero Trust → Access → Applications) as secrets. With both set, the Worker checks Cloudflare's signed sign-in token on every request, instead of trusting the email header.
 
-| Option | Repo | Who can open the site | Cost |
-|---|---|---|---|
-| **Cloudflare Pages + Cloudflare Access** (recommended) | Private | Only the email addresses you allow (they get a one-time code) | Free up to 50 users |
-| Netlify | Private | Anyone with the link; a site password needs the Pro plan | Free without a password |
-| GitHub Pages | Public on GitHub Free, private on GitHub Pro | Anyone with the link | Free / Pro |
+`public/js/config.js` stays as it is: `mode: 'sheet'`, `apiBase: '/api'`. Keep `asOf: '2026-12-01'` while running the Simulation tests, then set it to `null` to use today's date.
 
-For Cloudflare: push the folder to a private GitHub repo, then **Workers & Pages → Create → Pages → Connect to Git**, pick the repo, leave the build command empty and set the output folder to `/`. Every push to `main` redeploys. Then follow Cloudflare's "Enable Access on your *.pages.dev domain" steps and allow only your team's emails.
+### Reading straight from the script (no Worker)
 
-The token stops casual reads of the script URL, but it is not a login. For real client data, keep the site behind Access, and move to the server set-up below when you go live.
+To try the files on a laptop without Cloudflare, set `apiBase: ''` and fill in `sheetUrl` and `sheetToken` in `config.js`. This only reads, and the token is visible to anyone who can open the page, so don't host it that way.
 
 ## Going live
 
 1. Build the endpoints below on your server.
-2. In `index.html`, uncomment the line `window.REORDER_API_BASE = 'https://…/api';`.
-3. Remove `js/data.js` from `index.html`.
+2. In `public/index.html`, uncomment the line `window.REORDER_API_BASE = 'https://…/api';`.
+3. Remove `js/data.js` from `public/index.html`.
 
 Cookies are sent with every request (`credentials: 'include'`), so a normal session login on the same domain works. The login screen itself is not part of this frontend.
 

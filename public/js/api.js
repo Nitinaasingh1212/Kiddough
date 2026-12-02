@@ -125,7 +125,68 @@
   };
 
   // ---- sheet mode: numbers from the Google Sheet, everything else as in sample mode ----
+  // With apiBase set (the Cloudflare Worker), order changes are also written back to the sheet:
+  // a new order from a PI mail, stage / date / next step / documents / notes, PI quantities, and arrivals.
   var CFG = root.REORDER_CONFIG || {};
+  var WRITES = !!CFG.apiBase && CFG.writeBack !== false;
+  var DOC_NAMES = { insurance: 'Insurance', hdfc: 'HDFC compliance', tlx: 'TLX', pl: 'Packing list', boe: 'BOE', ewaybill: 'E-way bill' };
+  var lastData = null;
+
+  async function sheetWrite(action, payload) {
+    var res, out;
+    try {
+      res = await fetch(CFG.apiBase + '/write', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ action: action }, payload))
+      });
+    } catch (e) { throw new Error('Could not reach the Worker, so the sheet was not changed.'); }
+    try { out = await res.json(); } catch (e) { throw new Error('The Worker answered ' + res.status + ' without data, so the sheet may not have changed. Read the sheet again.'); }
+    if (!out.ok) {
+      var err = new Error(out.error || 'The sheet did not take the change.');
+      err.conflicts = out.conflicts || [];
+      throw err;
+    }
+    root.dispatchEvent(new CustomEvent('sheet-written', { detail: out }));
+    return out;
+  }
+
+  function supplierOf(o) { return lastData.suppliers.filter(function (s) { return s.id === o.supplier; })[0]; }
+  function slotsOf(supId) { return ((lastData.orderSlots || lastData.orderColumns || {})[supId] || [null, null, null, null]).slice(0, 4); }
+  function orderExists(id) { return lastData.orders.some(function (o) { return o.id === id; }); }
+  function orderCtx(o) {
+    var i = slotsOf(o.supplier).indexOf(o.id);
+    return { orderId: o.id, supplier: supplierOf(o).name, orderNo: o.no, ref: o.ref, slot: i >= 0 ? i : null };
+  }
+  // the column for a new order: one already labelled for it, else one no open order uses
+  function freeSlot(o) {
+    var slots = slotsOf(o.supplier), i = slots.indexOf(o.id);
+    if (i >= 0) return i;
+    for (i = 0; i < slots.length; i++) if (!slots[i] || !orderExists(slots[i])) return i;
+    return null;
+  }
+  function stageName(o, stage) {
+    var sup = supplierOf(o);
+    var st = lastData.stages[(sup && sup.origin) || 'China'] || lastData.stages.China;
+    return st[stage];
+  }
+  function itemName(productId) {
+    var p = lastData.products.filter(function (x) { return x.id === productId; })[0];
+    return p ? p.name : productId;
+  }
+  // one readable line for her Status notes in "order tracking"
+  function describe(o, patch, before) {
+    var parts = [], E = root.ReorderEngine;
+    if ('stage' in patch && patch.stage !== before.stage) parts.push('Stage: ' + stageName(o, patch.stage));
+    if (patch.eta && patch.eta !== before.eta) parts.push('Expected in Lucknow ' + E.fmtDate(patch.eta));
+    if ('pending' in patch && patch.pending && patch.pending !== before.pending) parts.push('Next: ' + patch.pending);
+    if (patch.docs) Object.keys(patch.docs).forEach(function (k) {
+      if (patch.docs[k] && !(before.docs || {})[k]) parts.push((DOC_NAMES[k] || k) + ' received');
+    });
+    if (patch.log) patch.log.slice((before.log || []).length).forEach(function (t) { parts.push(t); });
+    if (patch.lines) parts.push('PI quantities updated for ' + patch.lines.length + ' products');
+    return parts.join('. ');
+  }
+
   var sheet = Object.assign({}, mock, {
     load: async function () {
       var d = await mock.load();
@@ -133,13 +194,61 @@
       var feed = await root.SheetSync.fetchFeed(CFG);
       root.SheetSync.apply(d, feed);
       d.sheetSig = feed._sig;
+      lastData = d;
       return d;
     },
-    readSheet: function () { return root.SheetSync.fetchFeed(CFG); }
+    readSheet: function () { return root.SheetSync.fetchFeed(CFG); },
+    writes: WRITES,
+    whoAmI: async function () {
+      if (!WRITES) return null;
+      try { var r = await fetch(CFG.apiBase + '/me', { credentials: 'same-origin', cache: 'no-store' }); var j = await r.json(); return j.ok ? j.email : null; }
+      catch (e) { return null; }
+    },
+    // before: a copy of the order as it was before the patch, so the tracking line says what changed
+    updateOrder: async function (id, patch, before) {
+      if (!WRITES) return mock.updateOrder(id, patch);
+      var o = lastData.orders.filter(function (x) { return x.id === id; })[0];
+      before = before || {};
+      var line = describe(o, patch, before);
+      var fields = {};
+      if ('stage' in patch) fields.stage = stageName(o, patch.stage);
+      ['eta', 'pending', 'docs', 'log'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
+      var payload = Object.assign(orderCtx(o), { fields: fields, line: line });
+      if (patch.lines) {
+        payload.lines = patch.lines.map(function (l) {
+          return { item: itemName(l.productId), qty: l.qty, seen: patch.linesSeen ? patch.linesSeen[l.productId] : undefined };
+        });
+      }
+      return sheetWrite('updateOrder', payload);
+    },
+    createOrder: async function (order, lines) {
+      if (!WRITES) return mock.createOrder(order, lines);
+      var slot = freeSlot(order);
+      if (slot == null) {
+        throw new Error('All four order columns for ' + supplierOf(order).name + ' are in use. Mark one of those orders arrived first.');
+      }
+      return sheetWrite('newOrder', Object.assign(orderCtx(order), {
+        slot: slot,
+        stage: stageName(order, order.stage || 0), eta: order.eta, pending: order.pending, docs: order.docs, log: order.log,
+        lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }),
+        trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
+      }));
+    },
+    // items: [{ productId, ordered, counted, lucknow }] as the person saw them
+    markArrived: async function (id, items, note) {
+      var o = lastData.orders.filter(function (x) { return x.id === id; })[0];
+      var ctx = orderCtx(o);
+      if (ctx.slot == null) throw new Error('This order has no order column in the sheet, so there is nothing to move into Lucknow stock.');
+      return sheetWrite('arrived', Object.assign(ctx, {
+        note: note || '',
+        items: items.map(function (it) { return { item: itemName(it.productId), ordered: it.ordered, counted: it.counted, lkoSeen: it.lucknow }; })
+      }));
+    }
   });
 
   var mode = BASE ? 'live' : (CFG.mode === 'sheet' ? 'sheet' : 'sample');
   root.ReorderAPI = mode === 'live' ? live : mode === 'sheet' ? sheet : mock;
   root.ReorderAPI.mode = mode;
   root.ReorderAPI.config = CFG;
+  root.ReorderAPI.writes = mode === 'sheet' && WRITES;
 })(window);

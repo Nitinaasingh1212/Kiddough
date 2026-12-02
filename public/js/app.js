@@ -76,10 +76,7 @@
           ' Check that the server is running and REORDER_API_BASE in index.html points to it.</p></div>';
       return;
     }
-    S.data.decisions = S.data.decisions || {};
-    S.data.mailState = S.data.mailState || {};
-    S.data.returns = S.data.returns || [];
-    S.data.mails.forEach(function (m) { var st = S.data.mailState[m.id]; if (st && st.ref) m.ref = st.ref; if (st && st.proposals) m.proposals = st.proposals; });
+    prepare();
     recompute();
     renderChrome();
     window.addEventListener('hashchange', route);
@@ -88,6 +85,28 @@
       var secs = Math.max(30, Number(API.config.refreshSeconds) || 120);
       setInterval(function () { readSheet(false); }, secs * 1000);
     }
+    if (API.writes) {
+      API.whoAmI().then(function (email) { S.signedIn = email; renderChrome(); });
+      // after every change written to the sheet, read it back so everyone's view is the sheet's
+      window.addEventListener('sheet-written', function () { setTimeout(function () { readSheet('quiet'); }, 300); });
+    }
+  }
+
+  function prepare() {
+    S.data.decisions = S.data.decisions || {};
+    S.data.mailState = S.data.mailState || {};
+    S.data.returns = S.data.returns || [];
+    S.data.mails.forEach(function (m) { var st = S.data.mailState[m.id]; if (st && st.ref) m.ref = st.ref; if (st && st.proposals) m.proposals = st.proposals; });
+  }
+
+  // A write the sheet refused: drop what the screen already showed and load the sheet's version again.
+  async function reloadFromSheet() {
+    try { S.data = await API.load(); prepare(); recompute(); renderChrome(); render(); }
+    catch (e) { S.sheetError = { message: e.message, at: new Date().toISOString() }; renderChrome(); }
+  }
+  function conflictText(e) {
+    var list = (e.conflicts || []).join('; ');
+    return e.message + (list ? ' ' + list + (/[.!?]$/.test(list) ? '' : '.') : '');
   }
 
   // ---------- sheet mode: read again every couple of minutes ----------
@@ -106,14 +125,14 @@
         S.data.sheet.readAt = feed.readAt;
         S.data.sources.forEach(function (src) { if (src.id === 'sheet') { src.time = feed.readAt; src.updated = window.SheetSync.localDate(feed.readAt); } });
         renderChrome();
-        if (manual) toast('No changes in the sheet. Read at ' + clock(feed.readAt) + '.');
+        if (manual === true) toast('No changes in the sheet. Read at ' + clock(feed.readAt) + '.');
         return;
       }
       window.SheetSync.apply(S.data, feed);
       S.data.sheetSig = feed._sig;
       recompute(); renderChrome();
       if (userBusy()) S.pendingRender = true; else render();
-      toast('The sheet changed. Numbers updated at ' + clock(feed.readAt) + '.');
+      if (manual !== 'quiet') toast('The sheet changed. Numbers updated at ' + clock(feed.readAt) + '.');
     } catch (e) {
       S.sheetError = { message: e.message, at: new Date().toISOString() };
       renderChrome();
@@ -147,8 +166,11 @@
       b.innerHTML = (S.sheetError
         ? '<span><b>Could not read the sheet at ' + esc(clock(S.sheetError.at)) + '.</b> ' + esc(S.sheetError.message) +
           ' Showing the numbers read at ' + esc(clock(sh.readAt)) + '.</span>'
-        : '<span>Simulation: numbers are read live from “' + esc(sh.title) + '”, last read at ' + esc(clock(sh.readAt)) +
-          '. Approvals and order updates stay in this browser.' +
+        : '<span>Simulation: numbers are read live from “' + esc(sh.title) + '”, last read at ' + esc(clock(sh.readAt)) + '. ' +
+          (API.writes
+            ? (S.signedIn ? 'Order updates you save are written to the sheet as ' + esc(S.signedIn) + '. Approvals stay in this browser.'
+                          : '<b>Not signed in, so order updates can’t be written to the sheet.</b> Turn on Cloudflare Access and reload.')
+            : 'Approvals and order updates stay in this browser.') +
           (sh.newRows && sh.newRows.length ? ' <b>' + sh.newRows.length + ' sheet row' + (sh.newRows.length > 1 ? 's aren’t' : ' isn’t') +
             ' in the product list yet:</b> ' + esc(sh.newRows.slice(0, 4).join(', ')) + (sh.newRows.length > 4 ? '…' : '') + '.' : '') +
           (sh.missing && sh.missing.length ? ' ' + sh.missing.length + ' products weren’t found in the sheet.' : '') + '</span>') +
@@ -561,7 +583,7 @@
     var bySup = {};
     S.data.orders.forEach(function (o) { (bySup[o.supplier] = bySup[o.supplier] || []).push(o); });
     var linesByOrder = {};
-    S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { (linesByOrder[l.order] = linesByOrder[l.order] || []).push({ name: p.name, qty: l.qty }); }); });
+    S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { (linesByOrder[l.order] = linesByOrder[l.order] || []).push({ productId: p.id, name: p.name, qty: l.qty, lucknow: p.lucknow || 0, desk: !!l.desk }); }); });
     $main.innerHTML = '<section class="day"><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></section>' +
       S.data.suppliers.filter(function (s) { return bySup[s.id]; }).map(function (sup) {
         return '<section class="order-group"><h2>' + esc(sup.name) + '</h2>' +
@@ -603,8 +625,54 @@
         ? '<p class="note-line">The planning sheet has no product quantities for this order, so it is not counted as on order yet.</p>'
         : lines.length ? '<details><summary>Products in this order (' + lines.length + ')</summary><ul>' +
             lines.map(function (l) { return '<li>' + esc(l.name) + ': ' + fmt(l.qty) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (editing ? form : '<div><button type="button" class="btn small" data-act="edit-order" data-id="' + o.id + '">Update status</button></div>') +
+      (S.arrivingOrder === o.id ? arrivalHTML(o, lines)
+        : editing ? form
+        : '<div class="order-actions"><button type="button" class="btn small" data-act="edit-order" data-id="' + o.id + '">Update status</button>' +
+          (API.writes && lines.some(function (l) { return !l.desk; })
+            ? '<button type="button" class="btn small" data-act="arrive-order" data-id="' + o.id + '">Mark arrived in Lucknow</button>' : '') +
+          (o.inSheet && o.inSheet.by ? '<span class="note-line">Last saved to the sheet by ' + esc(o.inSheet.by) + (o.inSheet.on ? ', ' + esc(o.inSheet.on) : '') + '</span>' : '') +
+          '</div>') +
     '</article>';
+  }
+
+  // The order reached Lucknow: she types what was counted, then the sheet adds it to Current in lko,
+  // clears the order column, and the order moves to the archive tabs.
+  function arrivalHTML(o, lines) {
+    var rows = lines.filter(function (l) { return !l.desk; });
+    return '<form class="order-form arrival" data-arrival="' + o.id + '" novalidate>' +
+      '<p class="note-line">Type what was counted in Lucknow. Each count is added to “Current in lko” in the sheet and the order column is cleared. ' +
+        'Then the order moves to the archive tabs.</p>' +
+      '<table class="arrival-table"><thead><tr><th scope="col">Product</th><th scope="col" class="num">On order</th><th scope="col" class="num">In Lucknow now</th><th scope="col" class="num">Counted</th></tr></thead><tbody>' +
+      rows.map(function (l) {
+        return '<tr><th scope="row">' + esc(l.name) + '</th><td class="num">' + fmt(l.qty) + '</td><td class="num">' + fmt(l.lucknow) + '</td>' +
+          '<td class="num"><input type="number" min="0" step="1" inputmode="numeric" value="' + l.qty + '" data-count="' + esc(l.productId) + '" data-ordered="' + l.qty + '" data-lko="' + l.lucknow + '" aria-label="Counted, ' + esc(l.name) + '"></td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<label class="field grow">Note for order tracking (optional)<input type="text" id="arr-note" placeholder="For example: 2 cartons damaged"></label>' +
+      '<p class="error" id="arr-err-' + o.id + '" role="alert"></p>' +
+      '<div class="order-actions"><button type="button" class="btn primary" data-act="confirm-arrival" data-id="' + o.id + '">Add to Lucknow stock and archive</button>' +
+      '<button type="button" class="btn quiet" data-act="cancel-arrival">Cancel</button></div></form>';
+  }
+
+  async function confirmArrival(id) {
+    var o = S.ordersById[id];
+    var err = document.getElementById('arr-err-' + id);
+    var inputs = Array.prototype.slice.call($main.querySelectorAll('[data-arrival="' + id + '"] [data-count]'));
+    var bad = inputs.filter(function (i) { return i.value === '' || !(Number(i.value) >= 0) || Math.floor(Number(i.value)) !== Number(i.value); });
+    if (bad.length) { err.textContent = 'Enter a whole number, 0 or more, for every product.'; bad[0].focus(); return; }
+    var items = inputs.map(function (i) { return { productId: i.dataset.count, ordered: Number(i.dataset.ordered), counted: Number(i.value), lucknow: Number(i.dataset.lko) }; });
+    var note = (document.getElementById('arr-note') || {}).value || '';
+    var btn = $main.querySelector('[data-act="confirm-arrival"][data-id="' + id + '"]');
+    btn.disabled = true; btn.textContent = 'Writing to the sheet…'; err.textContent = '';
+    try {
+      var out = await API.markArrived(id, items, note.trim());
+      S.arrivingOrder = null;
+      var total = items.reduce(function (s, it) { return s + it.counted; }, 0);
+      toast(orderLabel(o) + ' archived. ' + fmt(total) + ' pieces added to Lucknow stock for ' + items.length + ' products.' +
+        (out.left && out.left.length ? ' Left in the sheet to count by hand: ' + out.left.join(', ') + '.' : ''));
+    } catch (e) {
+      btn.disabled = false; btn.textContent = 'Add to Lucknow stock and archive';
+      err.textContent = (e.conflicts && e.conflicts.length ? '' : 'Nothing was written. ') + conflictText(e);
+    }
   }
 
   async function saveOrder(id) {
@@ -616,10 +684,11 @@
       docs: Object.assign({}, o.docs)
     };
     $main.querySelectorAll('#order-' + id + ' [data-doc]').forEach(function (c) { patch.docs[c.dataset.doc] = c.checked; });
+    var before = JSON.parse(JSON.stringify(o));
     Object.assign(o, patch);
     S.editingOrder = null; recompute(); render();
-    try { await API.updateOrder(id, patch); toast('Updated ' + orderLabel(o)); }
-    catch (e) { toast('Not saved: ' + e.message); }
+    try { await API.updateOrder(id, patch, before); toast(API.writes ? 'Saved to the sheet: ' + orderLabel(o) : 'Updated ' + orderLabel(o)); }
+    catch (e) { toast('Not saved: ' + conflictText(e)); if (API.writes) reloadFromSheet(); }
   }
 
   // =====================================================================
@@ -851,13 +920,18 @@
       }
       if (p.kind === 'doc') { patch = { docs: Object.assign({}, o.docs) }; patch.docs[p.doc] = true; msg = DOCS.filter(function (d) { return d[0] === p.doc; })[0][1] + ' marked received'; }
       if (p.kind === 'qty') {
+        var seen = {}, beforeQ = JSON.parse(JSON.stringify(o));
+        p.lines.forEach(function (l) {
+          var pr = productById(l.productId), cur = pr && (pr.onOrder || []).filter(function (x) { return x.order === o.id && !x.desk; })[0];
+          seen[l.productId] = cur ? cur.qty : 0;
+        });
         p.lines.forEach(function (l) {
           var prod = productById(l.productId); if (!prod) return;
           prod.onOrder = prod.onOrder || [];
           var line = prod.onOrder.filter(function (x) { return x.order === o.id; })[0];
           if (line) { line.qty = l.qty; line.desk = true; } else prod.onOrder.push({ order: o.id, qty: l.qty, desk: true });
         });
-        await API.updateOrder(o.id, { lines: p.lines.map(function (l) { return { productId: l.productId, qty: l.qty }; }) });
+        await API.updateOrder(o.id, { lines: p.lines.map(function (l) { return { productId: l.productId, qty: l.qty }; }), linesSeen: seen }, beforeQ);
         msg = 'PI quantities saved to ' + orderLabel(o) + '. The order list now counts them.';
       }
       if (p.kind === 'newOrder') {
@@ -879,10 +953,13 @@
         var rec = returnById(m.ref.link); rec.status = p.status;
         await API.updateReturn(rec.id, { status: p.status }); msg = 'RTO status updated for ' + m.ref.value;
       }
-      if (patch) { Object.assign(o, patch); await API.updateOrder(o.id, patch); }
+      if (patch) { var before = JSON.parse(JSON.stringify(o)); Object.assign(o, patch); await API.updateOrder(o.id, patch, before); }
       await setPropState(m, i, 'accepted');
-      recompute(); renderMail(); updateCounts(); toast(msg);
-    } catch (e) { if (err) err.textContent = 'Not saved: ' + e.message; }
+      recompute(); renderMail(); updateCounts(); toast(API.writes ? msg + ' Written to the sheet.' : msg);
+    } catch (e) {
+      if (API.writes) { await reloadFromSheet(); err = document.getElementById('prop-err-' + id + '-' + i); }
+      if (err) err.textContent = 'Not saved: ' + conflictText(e); else toast('Not saved: ' + conflictText(e));
+    }
   }
 
   async function rejectProp(id, i) {
@@ -1044,6 +1121,9 @@
       case 'edit-order': S.editingOrder = id; renderOrders(); break;
       case 'cancel-order': S.editingOrder = null; renderOrders(); break;
       case 'save-order': saveOrder(id); break;
+      case 'arrive-order': S.arrivingOrder = id; S.editingOrder = null; renderOrders(); var f0 = $main.querySelector('[data-arrival] input'); if (f0) f0.focus(); break;
+      case 'cancel-arrival': S.arrivingOrder = null; renderOrders(); break;
+      case 'confirm-arrival': confirmArrival(id); break;
       case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMail(); break;
       case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
       case 'prop-accept': acceptProp(id, parseInt(el.dataset.i, 10)); break;

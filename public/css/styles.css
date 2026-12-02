@@ -251,6 +251,15 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .checks { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; }
 .checks label { display: inline-flex; gap: 5px; align-items: center; }
 .note-line { font-size: 13px; color: var(--muted); }
+.order-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.order-form.arrival { display: block; border-top: 1px solid var(--line); padding-top: 12px; }
+.order-form.arrival > * + * { margin-top: 10px; }
+.arrival-table { border-collapse: collapse; width: 100%; max-width: 720px; font-size: 14px; }
+.arrival-table th, .arrival-table td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+.arrival-table thead th { font-size: 12px; color: var(--muted); }
+.arrival-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.arrival-table input { width: 96px; text-align: right; padding: 4px 6px; border: 1px solid var(--line-2); border-radius: var(--radius); font: inherit; }
+.arrival .field.grow input { width: 100%; max-width: 480px; }
 
 /* ---------- mail ---------- */
 .mail { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; margin-bottom: 10px; display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; }

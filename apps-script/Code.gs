@@ -1,36 +1,64 @@
 /**
  * @OnlyCurrentDoc
  *
- * KidDough reorder desk: a read-only feed of this Google Sheet for the website.
+ * KidDough reorder desk: the link between this Google Sheet and the website.
  *
- * The website calls this script's web app URL every couple of minutes and gets back only the
- * columns the reorder engine needs. The script can't change the sheet, and @OnlyCurrentDoc
- * limits it to this one spreadsheet.
+ *   Reading (doGet): the website reads the columns it needs every couple of minutes.
+ *   Writing (doPost): when someone on the desk approves a change on the website, it is written here.
+ *     Every write is checked first (the cell must still hold what the website saw), done under a lock,
+ *     and recorded in the "Desk log" tab: when, who, which cell, old value, new value.
+ *     Nothing is deleted. A finished order moves to the archive tabs.
+ *
+ *   Tabs this script adds the first time it needs them:
+ *     Desk orders            one row per open order the website manages: stage, expected date, next step
+ *     Desk orders archive    orders that arrived in Lucknow (or were closed), with who and when
+ *     order tracking archive the matching rows moved out of "order tracking", unchanged
+ *     Desk log               every change the website made
  *
  * Set up (once):
  *   1. In the Google Sheet: Extensions → Apps Script. Replace everything in Code.gs with this file.
- *   2. Change TOKEN below to a long random string, and put the same string in js/config.js.
- *   3. Deploy → New deployment → type "Web app".
- *        Execute as: Me.  Who has access: Anyone.  Deploy, then allow access when Google asks.
- *   4. Copy the web app URL (it ends in /exec) into js/config.js as sheetUrl.
+ *   2. Project Settings (gear icon) → Script properties → Add script property:
+ *        Property: TOKEN    Value: a long random text. Put the same text in the Cloudflare Worker as SHEET_TOKEN.
+ *      (Keeping it here means pasting a newer Code.gs never resets it.)
+ *   3. Deploy → New deployment → type "Web app". Execute as: Me. Who has access: Anyone.
+ *      Copy the web app URL (it ends in /exec) into the Worker as SHEET_URL.
  * After editing this file later: Deploy → Manage deployments → edit (pencil) → Version: New version → Deploy.
  * The URL stays the same.
  */
 
+// Only used if there is no TOKEN script property (step 2 above).
 const TOKEN = 'CHANGE-ME-to-a-long-random-string';
 
 // Tab names, as they appear in the sheet.
 const TABS = {
-  planning: 'Final Manage Inventory',        // A:M  supplier, from, item, asin, monthly estimate, Lucknow, Amazon, …, order 23–26
+  planning: 'Final Manage Inventory',        // A:M  supplier, from, item, asin, monthly estimate, Lucknow, Amazon, …, 4 order columns
   sales: 'Copy of Final Manage Inventory',   // A:I  … Amazon sale (H), daily open sale (I)
   amazon: 'Amazon FBA Report',               // picked by header: snapshot-date, asin, units-shipped-t30, units-shipped-t90
-  openSale: 'Daily Open Sale'                // from row 2: B (code), BO (September sale), EB (this month so far, scaled to 30 days)
+  openSale: 'Daily Open Sale',               // from row 2: B (code), BO (September sale), EB (this month so far, scaled to 30 days)
+  tracking: 'order tracking',                // A supplier, B order/invoice number, D status notes
+  deskOrders: 'Desk orders',
+  deskArchive: 'Desk orders archive',
+  trackingArchive: 'order tracking archive',
+  log: 'Desk log'
 };
 
+// Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
+// H, I and N hold her formulas: this script never writes to them.
+const COL = { supplier: 1, item: 3, lucknow: 6, firstOrder: 10, orderSlots: 4 };
+const TRACK_STATUS = 4;   // column D of "order tracking"
+
+const DESK_HEAD = ['Order id', 'Supplier', 'Order no', 'Ref', 'Order column', 'Stage', 'Expected in Lucknow',
+  'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by'];
+const ARCHIVE_HEAD = DESK_HEAD.concat(['Archived on', 'Archived by', 'Why', 'Received']);
+const LOG_HEAD = ['When', 'Who', 'Change', 'Tab', 'Row', 'Column', 'Old', 'New'];
+
+// =====================================================================================
+// Reading
+// =====================================================================================
 function doGet(e) {
   try {
-    if (!e || !e.parameter || e.parameter.token !== TOKEN) {
-      return reply({ ok: false, error: 'Wrong or missing token. Check that js/config.js has the same sheetToken as TOKEN in Code.gs.' });
+    if (!e || !e.parameter || e.parameter.token !== token_()) {
+      return reply({ ok: false, error: 'Wrong or missing token. The Worker\'s SHEET_TOKEN must match TOKEN in the script properties.' });
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
@@ -57,19 +85,308 @@ function doGet(e) {
       openSale = codes.map(function (r, i) { return [r[0], sep[i][0], now[i][0]]; }).filter(function (r) { return r[0]; });
     }
 
+    const tz = ss.getSpreadsheetTimeZone();
     return reply({
       ok: true,
       title: ss.getName(),
       readAt: new Date().toISOString(),
-      timeZone: ss.getSpreadsheetTimeZone(),
+      timeZone: tz,
       planning: planning,
       sales: sales,
       amazon: amazon,
-      openSale: openSale
+      openSale: openSale,
+      deskOrders: readDeskOrders(ss, tz),
+      archived: readArchivedIds(ss)
     });
   } catch (err) {
     return reply({ ok: false, error: String(err && err.message || err) });
   }
+}
+
+function readDeskOrders(ss, tz) {
+  const sh = ss.getSheetByName(TABS.deskOrders);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, DESK_HEAD.length).getValues()
+    .filter(function (r) { return String(r[0]).trim(); })
+    .map(function (r) {
+      return {
+        id: String(r[0]).trim(), supplier: String(r[1]), no: String(r[2]), ref: String(r[3]),
+        slot: slotIndex(r[4]), stage: String(r[5]), eta: dateText(r[6], tz), pending: String(r[7]),
+        docs: parseJson(r[8], null), log: parseJson(r[9], null),
+        updatedOn: dateText(r[10], tz, true), updatedBy: String(r[11])
+      };
+    });
+}
+
+function readArchivedIds(ss) {
+  const sh = ss.getSheetByName(TABS.deskArchive);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues()
+    .map(function (r) { return String(r[0]).trim(); }).filter(String);
+}
+
+// =====================================================================================
+// Writing
+// =====================================================================================
+function doPost(e) {
+  let body;
+  try { body = JSON.parse(e.postData.contents); }
+  catch (err) { return reply({ ok: false, error: 'The change was not sent as JSON.' }); }
+  if (!body || body.token !== token_()) {
+    return reply({ ok: false, error: 'Wrong or missing token. The Worker\'s SHEET_TOKEN must match TOKEN in the script properties.' });
+  }
+  const who = String(body.by || '').trim();
+  if (!who) return reply({ ok: false, error: 'No signed-in person came with this change, so it was not written.' });
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return reply({ ok: false, error: 'The sheet is busy with another change. Try again in a few seconds.' });
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ctx = { ss: ss, who: who, short: who.split('@')[0], now: new Date(), tz: ss.getSpreadsheetTimeZone(), log: [], action: body.action };
+  try {
+    let out;
+    if (body.action === 'newOrder') out = newOrder(ctx, body);
+    else if (body.action === 'updateOrder') out = updateOrder(ctx, body);
+    else if (body.action === 'arrived') out = arrived(ctx, body);
+    else throw new Error('Unknown change "' + body.action + '".');
+    return reply(Object.assign({ ok: true, changed: ctx.log.length }, out));
+  } catch (err) {
+    return reply({ ok: false, error: String(err && err.message || err), conflicts: err.conflicts || undefined });
+  } finally {
+    try { writeLog(ctx); SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
+  }
+}
+
+// A new supplier order, from an accepted PI mail: quantities into a free order column,
+// a row in "order tracking", and a row in "Desk orders".
+function newOrder(ctx, b) {
+  need(b, ['orderId', 'supplier', 'orderNo', 'slot']);
+  const n = leadingInt(b.orderNo);
+  const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  if (findRow(desk, 1, b.orderId)) throw new Error(b.supplier + '\'s ' + b.orderNo + ' order is already in the Desk orders tab.');
+
+  const sec = section(ctx.ss, b.supplier);
+  const col = slotColumn(b.slot);
+  const used = sec.rows.filter(function (row) { return num(sec.values[row - 1][col - 1]) > 0; });
+  if (used.length) {
+    throw conflict('The ' + label(sec, col) + ' column for ' + b.supplier + ' already has quantities. Mark that order arrived first, or clear the column in the sheet.',
+      used.slice(0, 5).map(function (row) { return sec.values[row - 1][COL.item - 1] + ': ' + sec.values[row - 1][col - 1]; }));
+  }
+  const lines = (b.lines || []).map(function (l) { return { row: itemRow(sec, l.item), item: l.item, qty: Math.round(num(l.qty) || 0) }; })
+    .filter(function (l) { return l.qty > 0; });
+
+  if (n) setCell(ctx, sec.sh, sec.head, col, 'order ' + n, '(titles above ' + b.supplier + ')');
+  lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty, l.item); });
+
+  upsertDeskOrder(ctx, desk, b, { stage: b.stage, eta: b.eta, pending: b.pending, docs: b.docs, log: b.log });
+  const tracking = addTrackingLine(ctx, b, b.trackingLine || 'PI received, order added from the website');
+  return { column: colLetter(col), lines: lines.length, tracking: tracking };
+}
+
+// Stage, expected date, next step, documents, notes, and optionally PI quantities for an order already there.
+function updateOrder(ctx, b) {
+  need(b, ['orderId', 'supplier']);
+  let lines = [];
+  if (b.lines && b.lines.length) {
+    if (b.slot == null) throw new Error('This order has no order column in the sheet yet, so its quantities can\'t be written.');
+    const sec = section(ctx.ss, b.supplier);
+    const col = slotColumn(b.slot);
+    const clashes = [];
+    lines = b.lines.map(function (l) {
+      const row = itemRow(sec, l.item);
+      const now = num(sec.values[row - 1][col - 1]) || 0;
+      if (l.seen != null && now !== (num(l.seen) || 0)) clashes.push(l.item + ': the website saw ' + (num(l.seen) || 0) + ', the sheet now has ' + now);
+      return { row: row, item: l.item, qty: Math.round(num(l.qty) || 0) };
+    });
+    if (clashes.length) throw conflict('Someone changed these quantities in the sheet after you looked. Nothing was written. Read the sheet again and check.', clashes);
+    lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty || '', l.item); });
+  }
+  const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  upsertDeskOrder(ctx, desk, b, b.fields || {});
+  const tracking = b.line ? addTrackingLine(ctx, b, b.line) : null;
+  return { lines: lines.length, tracking: tracking };
+}
+
+// The order reached Lucknow and was counted: add the counted quantities to "Current in lko",
+// clear the order column, then move the order to the archive tabs.
+function arrived(ctx, b) {
+  need(b, ['orderId', 'supplier', 'slot', 'items']);
+  const sec = section(ctx.ss, b.supplier);
+  const col = slotColumn(b.slot);
+  const clashes = [];
+  const items = b.items.map(function (it) {
+    const row = itemRow(sec, it.item);
+    const r = sec.values[row - 1];
+    const ordered = num(r[col - 1]) || 0, lko = num(r[COL.lucknow - 1]) || 0, counted = Math.round(num(it.counted));
+    if (!(counted >= 0)) clashes.push(it.item + ': enter the counted quantity (0 or more)');
+    if (it.ordered != null && ordered !== (num(it.ordered) || 0)) clashes.push(it.item + ': on order was ' + (num(it.ordered) || 0) + ' on the website, the sheet now has ' + ordered);
+    if (it.lkoSeen != null && lko !== (num(it.lkoSeen) || 0)) clashes.push(it.item + ': Current in lko was ' + (num(it.lkoSeen) || 0) + ' on the website, the sheet now has ' + lko + '. Check it doesn\'t already include this delivery.');
+    return { row: row, item: it.item, ordered: ordered, lko: lko, counted: counted };
+  });
+  if (clashes.length) throw conflict('The sheet changed since you opened this, so nothing was written.', clashes);
+
+  // rows in the same order column the website doesn't know about stay for the team to count by hand
+  const listed = {}; items.forEach(function (it) { listed[it.row] = true; });
+  const left = sec.rows.filter(function (row) { return !listed[row] && num(sec.values[row - 1][col - 1]) > 0; })
+    .map(function (row) { return sec.values[row - 1][COL.item - 1] + ': ' + sec.values[row - 1][col - 1]; });
+
+  items.forEach(function (it) {
+    setCell(ctx, sec.sh, it.row, COL.lucknow, it.lko + it.counted, it.item);
+    setCell(ctx, sec.sh, it.row, col, '', it.item);
+  });
+  if (!left.length) setCell(ctx, sec.sh, sec.head, col, 'order ', '(titles above ' + b.supplier + ')');
+
+  const received = items.map(function (it) { return it.item + ' ' + it.counted + (it.counted !== it.ordered ? ' (ordered ' + it.ordered + ')' : ''); }).join('; ');
+  const total = items.reduce(function (s, it) { return s + it.counted; }, 0);
+  addTrackingLine(ctx, b, 'Reached Lucknow, ' + total + ' pieces counted' + (b.note ? '. ' + b.note : ''));
+  const movedTracking = archiveTracking(ctx, b);
+  archiveDeskOrder(ctx, b, 'Arrived in Lucknow', received);
+  return { archived: b.orderId, left: left, trackingArchived: movedTracking };
+}
+
+// ---------- the pieces ----------
+function section(ss, supplier) {
+  const sh = tab(ss, TABS.planning);
+  const last = sh.getLastRow();
+  const values = sh.getRange(1, 1, last, COL.firstOrder + COL.orderSlots - 1).getValues();
+  const want = norm(supplier);
+  const rows = [];
+  values.forEach(function (r, i) { if (norm(r[COL.supplier - 1]) === want) rows.push(i + 1); });
+  if (!rows.length) throw new Error('No rows for "' + supplier + '" in column A of ' + TABS.planning + '.');
+  let head = 0;
+  for (let row = rows[0] - 1; row >= 1 && !head; row--) {
+    const r = values[row - 1];
+    for (let c = 0; c < COL.orderSlots; c++) if (/^\s*order/i.test(String(r[COL.firstOrder - 1 + c]))) { head = row; break; }
+  }
+  if (!head) throw new Error('Could not find the order column titles (order 23, order 24, …) above ' + supplier + '\'s rows.');
+  return { sh: sh, values: values, rows: rows, head: head };
+}
+
+function itemRow(sec, item) {
+  const want = norm(item);
+  const hits = sec.rows.filter(function (row) { return norm(sec.values[row - 1][COL.item - 1]) === want; });
+  if (!hits.length) throw new Error('"' + item + '" is not in column C under ' + sec.values[sec.rows[0] - 1][0] + '. Was it renamed in the sheet?');
+  if (hits.length > 1) throw new Error('"' + item + '" is in the sheet twice (rows ' + hits.join(' and ') + '). Remove one first.');
+  return hits[0];
+}
+
+function label(sec, col) { return String(sec.values[sec.head - 1][col - 1]).trim() || colLetter(col); }
+
+function setCell(ctx, sh, row, col, value, key) {
+  const cell = sh.getRange(row, col);
+  const old = cell.getValue();
+  if (String(old) === String(value)) return;
+  cell.setValue(value);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), key || ('row ' + row), colLetter(col) + row, old, value]);
+}
+
+function upsertDeskOrder(ctx, sh, b, f) {
+  const row = findRow(sh, 1, b.orderId);
+  const before = row ? sh.getRange(row, 1, 1, DESK_HEAD.length).getValues()[0] : DESK_HEAD.map(function () { return ''; });
+  const next = before.slice();
+  next[0] = b.orderId; next[1] = b.supplier;
+  if (b.orderNo != null) next[2] = b.orderNo;
+  if (b.ref != null) next[3] = b.ref;
+  if (b.slot != null) next[4] = colLetter(slotColumn(b.slot));
+  if (f.stage != null) next[5] = f.stage;
+  if (f.eta != null) next[6] = f.eta;
+  if (f.pending != null) next[7] = f.pending;
+  if (f.docs != null) next[8] = JSON.stringify(f.docs);
+  if (f.log != null) next[9] = JSON.stringify(f.log);
+  next[10] = stamp(ctx); next[11] = ctx.who;
+  const at = row || sh.getLastRow() + 1;
+  sh.getRange(at, 1, 1, DESK_HEAD.length).setValues([next]);
+  for (let i = 0; i < 10; i++) {
+    if (String(before[i]) !== String(next[i])) ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), b.orderId, DESK_HEAD[i], before[i], next[i]]);
+  }
+}
+
+// Adds "- 2 Dec: <text> (name)" to the order's Status cell, or a new row when the order isn't there yet.
+function addTrackingLine(ctx, b, text) {
+  const n = leadingInt(b.orderNo);
+  if (!n && !b.ref) return null;                     // orders with no number (open India orders) aren't tracked there
+  const sh = tab(ctx.ss, TABS.tracking);
+  const line = '- ' + Utilities.formatDate(ctx.now, ctx.tz, 'd MMM') + ': ' + text + ' (' + ctx.short + ', website)';
+  const row = findTracking(sh, b);
+  if (row) {
+    const cell = sh.getRange(row, TRACK_STATUS);
+    const old = String(cell.getValue() || '');
+    const value = old ? old.replace(/\s+$/, '') + '\n' + line : line;
+    cell.setValue(value);
+    ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), String(sh.getRange(row, 2).getValue()), 'D' + row, '(added a line)', line]);
+    return { row: row, newRow: false };
+  }
+  const number = (n ? ordinal(n) : '') + (n && b.ref ? '/' : '') + (b.ref || '');
+  const at = sh.getLastRow() + 1;
+  sh.getRange(at, 1, 1, TRACK_STATUS).setValues([[trackingName(sh, b.supplier), number, '', line]]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), number, 'row ' + at, '', '(new row)']);
+  return { row: at, newRow: true };
+}
+
+function findTracking(sh, b) {
+  const last = sh.getLastRow();
+  if (last < 2) return 0;
+  const vals = sh.getRange(1, 1, last, 2).getValues();
+  const first = firstWord(b.supplier), n = leadingInt(b.orderNo), ref = norm(b.ref);
+  const mine = [];
+  for (let i = 1; i < vals.length; i++) if (firstWord(vals[i][0]) === first) mine.push(i);
+  for (let k = 0; k < mine.length; k++) if (ref && norm(vals[mine[k]][1]).indexOf(ref) >= 0) return mine[k] + 1;
+  for (let k = 0; k < mine.length; k++) if (n && leadingInt(vals[mine[k]][1]) === n) return mine[k] + 1;
+  // the tracking tab may name the supplier differently (Sasa / Elsababy): fall back to the PI number alone
+  if (ref && ref.length >= 6) for (let i = 1; i < vals.length; i++) if (norm(vals[i][1]).indexOf(ref) >= 0) return i + 1;
+  return 0;
+}
+
+function trackingName(sh, supplier) {
+  const last = sh.getLastRow();
+  if (last >= 2) {
+    const names = sh.getRange(2, 1, last - 1, 1).getValues();
+    for (let i = 0; i < names.length; i++) if (firstWord(names[i][0]) === firstWord(supplier)) return names[i][0];
+  }
+  return supplier;
+}
+
+// Moves the order's "order tracking" row, unchanged, to "order tracking archive" (with when and who in front).
+function archiveTracking(ctx, b) {
+  const sh = tab(ctx.ss, TABS.tracking);
+  const row = findTracking(sh, b);
+  if (!row) return false;
+  const width = Math.max(sh.getLastColumn(), TRACK_STATUS);
+  const head = sh.getRange(1, 1, 1, width).getValues()[0];
+  const values = sh.getRange(row, 1, 1, width).getValues()[0];
+  const arch = ensureTab(ctx.ss, TABS.trackingArchive, ['Archived on', 'Archived by'].concat(head), []);
+  arch.getRange(arch.getLastRow() + 1, 1, 1, width + 2).setValues([[stamp(ctx), ctx.who].concat(values)]);
+  sh.deleteRow(row);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), String(values[1]), 'row ' + row, '(row)', 'moved to ' + TABS.trackingArchive]);
+  return true;
+}
+
+function archiveDeskOrder(ctx, b, why, received) {
+  const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  const arch = ensureTab(ctx.ss, TABS.deskArchive, ARCHIVE_HEAD, [7]);
+  const row = findRow(desk, 1, b.orderId);
+  let values;
+  if (row) {
+    values = desk.getRange(row, 1, 1, DESK_HEAD.length).getValues()[0];
+  } else {
+    values = [b.orderId, b.supplier, b.orderNo || '', b.ref || '', colLetter(slotColumn(b.slot)), '', '', '', '', '', '', ''];
+  }
+  arch.getRange(arch.getLastRow() + 1, 1, 1, ARCHIVE_HEAD.length).setValues([values.concat([stamp(ctx), ctx.who, why, received])]);
+  if (row) desk.deleteRow(row);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.deskOrders, b.orderId, row ? 'row ' + row : '', '(open)', 'moved to ' + TABS.deskArchive]);
+}
+
+function writeLog(ctx) {
+  if (!ctx.log.length) return;
+  const sh = ensureTab(ctx.ss, TABS.log, LOG_HEAD, []);
+  sh.getRange(sh.getLastRow() + 1, 1, ctx.log.length, LOG_HEAD.length).setValues(ctx.log.map(function (r) {
+    return r.map(function (v) { return v === null || v === undefined ? '' : (typeof v === 'object' && !(v instanceof Date) ? JSON.stringify(v) : v); });
+  }));
+}
+
+// ---------- helpers ----------
+function token_() {
+  const p = PropertiesService.getScriptProperties().getProperty('TOKEN');
+  return p || TOKEN;
 }
 
 function tab(ss, name) {
@@ -78,10 +395,67 @@ function tab(ss, name) {
   return sh;
 }
 
+// textColumns: 1-based columns to keep as plain text (so 2027-01-05 stays a date written as text)
+function ensureTab(ss, name, head, textColumns) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, head.length).setValues([head]);
+    sh.setFrozenRows(1);
+    (textColumns || []).forEach(function (c) { sh.getRange(1, c, 1000, 1).setNumberFormat('@'); });
+  } else if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, head.length).setValues([head]);
+  }
+  return sh;
+}
+
+function findRow(sh, col, key) {
+  const last = sh.getLastRow();
+  if (last < 2) return 0;
+  const vals = sh.getRange(2, col, last - 1, 1).getValues();
+  for (let i = 0; i < vals.length; i++) if (String(vals[i][0]).trim() === String(key).trim()) return i + 2;
+  return 0;
+}
+
 function firstColumns(sh, count) {
   const rows = sh.getLastRow();
   return rows ? sh.getRange(1, 1, rows, count).getValues() : [];
 }
+
+function need(b, keys) {
+  const lost = keys.filter(function (k) { return b[k] === undefined || b[k] === null || b[k] === ''; });
+  if (lost.length) throw new Error('The website did not send: ' + lost.join(', ') + '.');
+}
+
+function conflict(message, list) { const e = new Error(message); e.conflicts = list; return e; }
+
+function slotColumn(slot) {
+  const s = Number(slot);
+  if (!(s >= 0 && s < COL.orderSlots) || Math.floor(s) !== s) throw new Error('Order column number must be 0 to ' + (COL.orderSlots - 1) + '.');
+  return COL.firstOrder + s;
+}
+function slotIndex(v) {
+  const s = String(v || '').trim().toUpperCase();
+  if (!s) return null;
+  const i = s.charCodeAt(0) - 64 - COL.firstOrder;
+  return i >= 0 && i < COL.orderSlots ? i : null;
+}
+function colLetter(col) { let s = ''; while (col > 0) { const m = (col - 1) % 26; s = String.fromCharCode(65 + m) + s; col = Math.floor((col - 1) / 26); } return s; }
+function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
+function firstWord(s) { return norm(s).split(/[\s(]/)[0]; }
+function num(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/,/g, ''));
+  return isFinite(n) ? n : null;
+}
+function leadingInt(s) { const m = String(s || '').match(/^\s*(\d+)/); return m ? parseInt(m[1], 10) : null; }
+function ordinal(n) { const t = n % 100; return n + (t >= 11 && t <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')); }
+function stamp(ctx) { return Utilities.formatDate(ctx.now, ctx.tz, 'yyyy-MM-dd HH:mm'); }
+function dateText(v, tz, withTime) {
+  if (v instanceof Date) return Utilities.formatDate(v, tz, withTime ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd');
+  return String(v || '').trim();
+}
+function parseJson(v, fallback) { try { return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
 
 function reply(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
@@ -89,7 +463,7 @@ function reply(obj) {
 
 // Run this once from the editor (select testFeed, press Run) to check the feed before deploying.
 function testFeed() {
-  const out = JSON.parse(doGet({ parameter: { token: TOKEN } }).getContent());
+  const out = JSON.parse(doGet({ parameter: { token: token_() } }).getContent());
   Logger.log(out.ok ? ('OK: ' + out.planning.length + ' planning rows, ' + out.amazon.length + ' Amazon rows, ' +
-    out.openSale.length + ' open-sale rows') : ('Problem: ' + out.error));
+    out.openSale.length + ' open-sale rows, ' + out.deskOrders.length + ' desk orders') : ('Problem: ' + out.error));
 }

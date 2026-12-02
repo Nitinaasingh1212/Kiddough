@@ -4,8 +4,9 @@
   The split:
     from the sheet  → her monthly estimate, Lucknow stock, Amazon stock, the quantities in the order
                       columns, Amazon sales and other-channel sales (live, typed by the on-ground team)
-    from the desk   → suppliers, lead times, targets, pack sizes, minimums, which order each order
-                      column means, open-order arrival dates (js/data.js and Products and rules)
+    from the desk   → suppliers, lead times, targets, pack sizes, minimums (js/data.js and Products and rules)
+    from both       → open orders: js/data.js to start with, then the Desk orders and archive tabs that the
+                      website writes (stage, expected date, which order column each order uses)
   Rows are matched by the item name in column C of "Final Manage Inventory".
 */
 (function (root) {
@@ -30,6 +31,49 @@
     return m;
   }
 
+  // Which order each of a supplier's four order columns (J:M) holds right now. Starts from js/data.js,
+  // then follows the sheet: archived orders free their column, and the Desk orders tab (written by the
+  // website) says which column a new order went into. Also brings each order's stage, date, next step,
+  // documents and notes from the Desk orders tab, so every desk user sees the same.
+  function orderSlots(data, feed) {
+    var cols = {};
+    Object.keys(data.orderColumns || {}).forEach(function (k) { cols[k] = (data.orderColumns[k] || []).slice(); });
+    var archived = {};
+    (feed.archived || []).forEach(function (id) { archived[id] = true; });
+    data.orders = data.orders.filter(function (o) { return !archived[o.id]; });
+    Object.keys(cols).forEach(function (k) { cols[k] = cols[k].map(function (id) { return archived[id] ? null : id; }); });
+
+    var supByName = {};
+    data.suppliers.forEach(function (s) { supByName[norm(s.name)] = s; });
+    (feed.deskOrders || []).forEach(function (d) {
+      var sup = supByName[norm(d.supplier)];
+      if (!sup || archived[d.id]) return;
+      var o = data.orders.filter(function (x) { return x.id === d.id; })[0];
+      if (!o) {
+        o = { id: d.id, supplier: sup.id, no: d.no, ref: d.ref, stage: 0,
+          eta: d.eta || root.ReorderEngine.addMonths(data.asOf, sup.leadMonths),
+          docs: { insurance: false, hdfc: false, tlx: false, pl: false, boe: false, ewaybill: false }, pending: '', log: [] };
+        data.orders.push(o);
+      }
+      if (d.no) o.no = d.no;
+      if (d.ref) o.ref = d.ref;
+      var stages = (data.stages || {})[sup.origin] || (data.stages || {}).China || [];
+      var si = stages.indexOf(d.stage);
+      if (si >= 0) o.stage = si;
+      if (d.eta) o.eta = d.eta;
+      if (d.pending) o.pending = d.pending;
+      if (d.docs) o.docs = d.docs;
+      if (d.log) o.log = d.log;
+      o.inSheet = { by: d.updatedBy, on: d.updatedOn };
+      if (d.slot != null) {
+        var c = cols[sup.id] = (cols[sup.id] || [null, null, null, null]).map(function (x) { return x === d.id ? null : x; });
+        c[d.slot] = d.id;
+      }
+    });
+    data.orderSlots = cols;
+    return cols;
+  }
+
   // Applies the feed to data in place and returns what happened, for the banner.
   function apply(data, feed) {
     var report = { title: feed.title || 'Google Sheet', readAt: feed.readAt || new Date().toISOString(), matched: 0, missing: [], newRows: [] };
@@ -44,7 +88,9 @@
     var openSale = {};
     (feed.openSale || []).forEach(function (r) { var k = norm(r[0]); if (k && !openSale[k]) openSale[k] = { sep: num(r[1]), now: num(r[2]) }; });
 
-    var cols = data.orderColumns || {};
+    var cols = orderSlots(data, feed);
+    var archived = {};
+    (feed.archived || []).forEach(function (id) { archived[id] = true; });
     var known = {};
     data.products.forEach(function (p) {
       var r = plan[norm(p.name)];
@@ -65,7 +111,7 @@
       });
       var inSheet = fromSheet.map(function (l) { return l.order; });
       var kept = (p.onOrder || []).filter(function (l) {
-        return inSheet.indexOf(l.order) < 0 && (map.indexOf(l.order) < 0 || l.desk);
+        return !archived[l.order] && inSheet.indexOf(l.order) < 0 && (map.indexOf(l.order) < 0 || l.desk);
       });
       p.onOrder = fromSheet.concat(kept);
       var f = p.asin ? amazon[p.asin] : null;
@@ -96,23 +142,32 @@
     return report;
   }
 
+  // Through the Cloudflare Worker (apiBase, the token stays on the Worker), or straight from the
+  // Apps Script web app (sheetUrl + sheetToken, read-only).
   async function fetchFeed(cfg) {
-    if (!cfg.sheetUrl) throw new Error('No sheet address yet. Put the Apps Script web app URL in js/config.js as sheetUrl.');
-    var url = cfg.sheetUrl + (cfg.sheetUrl.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(cfg.sheetToken || '') + '&t=' + Date.now();
+    var url, viaWorker = !!cfg.apiBase;
+    if (viaWorker) url = cfg.apiBase + '/sheet?t=' + Date.now();
+    else if (cfg.sheetUrl) url = cfg.sheetUrl + (cfg.sheetUrl.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(cfg.sheetToken || '') + '&t=' + Date.now();
+    else throw new Error('No sheet address yet. Set apiBase (with the Worker) or sheetUrl in js/config.js.');
     var res;
     try {
-      res = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+      res = await fetch(url, viaWorker ? { cache: 'no-store', credentials: 'same-origin' } : { method: 'GET', redirect: 'follow', cache: 'no-store' });
     } catch (e) {
-      throw new Error('Could not reach the sheet feed. Check the URL in js/config.js, and that the web app is deployed with access for "Anyone".');
+      throw new Error(viaWorker
+        ? 'Could not reach the Worker at ' + cfg.apiBase + '. If you opened the files without the Worker, set apiBase to \'\' in js/config.js.'
+        : 'Could not reach the sheet feed. Check the URL in js/config.js, and that the web app is deployed with access for "Anyone".');
     }
-    if (!res.ok) throw new Error('The sheet feed answered ' + res.status + '.');
     var text = await res.text();
     var feed;
     try { feed = JSON.parse(text); }
-    catch (e) { throw new Error('The sheet feed did not send data. Usually the web app needs "Who has access: Anyone", or a new deployment version.'); }
+    catch (e) {
+      throw new Error(viaWorker
+        ? 'The Worker did not send data (status ' + res.status + '). If Cloudflare Access asked you to sign in, reload the page.'
+        : 'The sheet feed did not send data. Usually the web app needs "Who has access: Anyone", or a new deployment version.');
+    }
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
-    // signature of the numbers only (readAt changes on every read)
-    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale]);
+    // signature of what the website uses (readAt changes on every read)
+    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || []]);
     return feed;
   }
 
