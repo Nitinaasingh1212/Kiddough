@@ -1,3 +1,12 @@
 .dev.vars
 node_modules/
 .wrangler/
+
+# Secrets
+.env
+
+# Mail pipeline: runtime files
+__pycache__/
+mail-pipeline/attachments/
+*.sqlite
+*.db
