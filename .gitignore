@@ -12,3 +12,6 @@ mail-pipeline/attachments/
 *.db
 mail-pipeline/out/
 mail-pipeline/*.local.json
+mail-pipeline/watch.lock
+# the supplier's original PI file (a copy lives in public/templates/)
+/PI--*.xlsx

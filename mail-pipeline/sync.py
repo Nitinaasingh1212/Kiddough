@@ -29,6 +29,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pi_reader
 import rules
 import store
 from run import DATA, supplier_name
@@ -176,6 +177,13 @@ def main():
         r = rules.classify(m, atts, ref)              # against the orders as they are now
         frozen = db.execute("SELECT proposals FROM synced WHERE mail_key = ?", (k,)).fetchone()
         proposals = json.loads(frozen[0]) if frozen else r["proposals"]   # keep indexes stable once on the website
+        if not frozen and r["ref"]["type"] in ("order", "newOrder") and r.get("supplier"):
+            for att in atts:                       # a PI in the supplier's layout → quantities proposal
+                if (att["filename"] or "").lower().endswith((".xlsx", ".xlsm")) and (DATA / att["path"]).exists():
+                    q = pi_reader.qty_proposal(DATA / att["path"], r["supplier"])
+                    if q:
+                        proposals = proposals + [q]
+                        break
         done = {row[0] for row in db.execute("SELECT idx FROM applied WHERE mail_key = ?", (k,))}
         desk = desk_state.get(k) or {}
         decided = {int(i) for i in (desk.get("props") or {})}
@@ -237,7 +245,8 @@ def main():
                     else (m["from_name"] or m["from_addr"]),
             "subject": m["subject"], "snippet": re.sub(r"\s+", " ", rules.latest_part(m["body"] or ""))[:300],
             "attachments": [x["filename"] for x in atts], "ref": r["ref"], "found": r["found"], "proposals": proposals,
-            "status": r["status"], "why": r["why"], "returnStatus": r.get("return_status") or "", "auto": sorted(done)})
+            "status": r["status"], "why": r["why"], "returnStatus": r.get("return_status") or "", "auto": sorted(done),
+            "replyTo": m["from_addr"] or ""})
         if not frozen and a.apply:
             db.execute("INSERT OR REPLACE INTO synced VALUES (?, ?, ?, ?)", (k, json.dumps(proposals), store.now(), store.now()))
     db.commit()

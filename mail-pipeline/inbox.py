@@ -40,6 +40,44 @@ class ReadOnlyIMAP(imaplib.IMAP4_SSL):
         return super().select(mailbox, readonly=True)
 
 
+class DraftIMAP(imaplib.IMAP4_SSL):
+    """The one write the pipeline may do: add a mail to the Drafts folder (replies typed on the website).
+    It never sends, and every other command that changes the mailbox is refused, as in ReadOnlyIMAP."""
+    drafts = None
+
+    def _command(self, name, *args):
+        name = name.upper()
+        if name == "APPEND":
+            if not self.drafts or str(args[0]).strip('"') != self.drafts:
+                raise PermissionError("Refused APPEND outside the Drafts folder.")
+            return super()._command(name, *args)
+        if name not in ("CAPABILITY", "LOGIN", "LOGOUT", "NOOP", "LIST", "ID", "NAMESPACE"):
+            raise PermissionError(f"Refused IMAP {name}: the draft connection can only add drafts.")
+        return super()._command(name, *args)
+
+
+def save_draft(msg):
+    """Saves an email.message.EmailMessage as a Gmail draft. Returns the Drafts folder name."""
+    cfg = load_config()
+    imap = DraftIMAP(cfg["imap_host"], cfg["imap_port"])
+    try:
+        imap.login(cfg["address"], cfg["password"])
+        drafts = next((n for n, flags in folders(imap) if "\\Drafts" in flags), None)
+        if not drafts:
+            raise RuntimeError("No Drafts folder found in the mailbox.")
+        imap.drafts = drafts
+        status, data = imap.append(f'"{drafts}"', "(\\Draft)", imaplib.Time2Internaldate(__import__("time").time()),
+                                   msg.as_bytes())
+        if status != "OK":
+            raise RuntimeError(f"The mailbox refused the draft: {data}")
+        return drafts
+    finally:
+        try:
+            imap.logout()
+        except Exception:
+            pass
+
+
 def connect():
     cfg = load_config()
     imap = ReadOnlyIMAP(cfg["imap_host"], cfg["imap_port"])

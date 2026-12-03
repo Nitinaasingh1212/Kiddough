@@ -39,7 +39,40 @@ Who moves an order on:
 
 Automatic changes are written exactly like a desk change (Desk orders tab, a dated line ending "(from mail)" in order tracking, every cell in the Desk log under "mail") and the mail shows "Applied automatically from this mail". Only mails from the last 7 days are applied (`--auto-days`). If the desk moved the order since the mail was read, nothing is written. Each change is applied once: `mail.db` remembers it.
 
-Run `py run.py && py sync.py --apply` every 15 minutes (Task Scheduler on Windows, cron on the VPS) to keep it current.
+## Keeping it running: `watch.py`
+
+```
+start-mail-sync.bat           # Windows: double-click; leave the window open (close it to stop)
+py watch.py                   # same thing from a terminal: every 10 minutes fetch + sync, every minute replies
+py watch.py --every 5         # fetch every 5 minutes
+py watch.py --once            # one round, for Task Scheduler or cron
+```
+
+What it did goes to `out/watch.log`. Only one copy runs at a time (`watch.lock`).
+
+To start it when Windows starts: Task Scheduler → Create Basic Task → "When I log on" → Start a program → `start-mail-sync.bat`.
+
+On the VPS (Linux), either a service:
+
+```
+# /etc/systemd/system/kiddough-mail.service
+[Service]
+WorkingDirectory=/opt/kiddough/mail-pipeline
+ExecStart=/usr/bin/python3 watch.py
+Restart=always
+[Install]
+WantedBy=multi-user.target
+```
+
+or cron: `* * * * * cd /opt/kiddough/mail-pipeline && python3 watch.py --once` (fetch every minute) or with `--once` every 10 minutes plus `outbox.py --apply` every minute.
+
+## Replies from the website: `outbox.py`
+
+On the Mails screen, **Reply** opens a box with the sender's address and "Re: subject" filled in. **Save as Gmail draft** puts it in the sheet's "Desk replies" tab; within a minute `outbox.py` (run by `watch.py`) saves it as a draft in the ops mailbox, in the same Gmail thread as the original mail, and the website shows "Draft saved in Gmail". She opens Gmail → Drafts, checks it and presses Send. **Nothing is ever sent by the pipeline.** The only thing it may add to the mailbox is a draft (`inbox.DraftIMAP` refuses everything else).
+
+## Confirmed PIs: `pi_reader.py`
+
+When a supplier's mail (linked to an order or a new PI) has an .xlsx in their PI layout (a header row with "ASIN" and "Total QTY"), its lines become a **PI quantities** proposal on the Mails screen, converted to our units (1,500 corner-guard pieces = 150 packs of 10). It is matched through `public/js/catalogue.js`, so it needs no AI. Accepting it sets the order's quantities.
 
 ## What it writes (all on this computer, all git-ignored)
 
@@ -59,6 +92,9 @@ Run `py run.py && py sync.py --apply` every 15 minutes (Task Scheduler on Window
 | `rules.py` | The classification rules. Suppliers, open orders and stages come from `public/js/data.js`. |
 | `run.py` | Fetch → save attachments → read PDF and Excel text → classify → report. |
 | `sync.py` | Mails into the sheet for the website, and the automatic order updates. |
+| `outbox.py` | Replies typed on the website → Gmail drafts (never sent). |
+| `pi_reader.py` | Quantities from a supplier's PI file → a PI quantities proposal. |
+| `watch.py`, `start-mail-sync.bat` | Keep all of it running. |
 | `senders.local.json` | Optional: tie sender addresses to a supplier or forwarder, e.g. `{"@dpworldwidelogistics.com": {"kind": "forwarder", "name": "DP Worldwide"}}`. |
 
 ## Status of each mail
