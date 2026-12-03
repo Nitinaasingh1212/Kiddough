@@ -74,6 +74,40 @@
     return cols;
   }
 
+  // An order column (J:M) with quantities in her sheet that no order the website knows uses: shown as an order
+  // "found in the sheet" (e.g. Sasa's "order 4th"), so its quantities count as on order and a mail with its PI
+  // number can be linked to it. Linking gives it the number and a row in order tracking.
+  function sheetOrders(data, feed, cols) {
+    var rows = feed.planning || [], added = [];
+    var known = {}; data.orders.forEach(function (o) { known[o.id] = true; });
+    data.suppliers.forEach(function (sup) {
+      var mine = [];
+      rows.forEach(function (r, i) { if (norm(r[0]) === norm(sup.name)) mine.push(i); });
+      if (!mine.length) return;
+      var titles = null;
+      for (var i = mine[0] - 1; i >= 0 && !titles; i--) {
+        if ([9, 10, 11, 12].some(function (c) { return /^\s*order/i.test(String(rows[i][c] || '')); })) titles = rows[i];
+      }
+      var map = cols[sup.id] = cols[sup.id] || [null, null, null, null];
+      [9, 10, 11, 12].forEach(function (col, k) {
+        if (map[k] && known[map[k]]) return;
+        if (!mine.some(function (i) { return num(rows[i][col]) > 0; })) return;
+        var letter = 'JKLM'[k], title = titles ? String(titles[col] || '').trim() : '';
+        var no = title.replace(/^order\s*/i, '').trim() || 'column ' + letter;
+        var id = sup.id + '-col' + letter.toLowerCase();
+        if (!known[id]) {
+          data.orders.push({ id: id, supplier: sup.id, no: no, ref: '', stage: 0, foundInSheet: letter,
+            eta: root.ReorderEngine.addMonths(data.asOf, sup.leadMonths), docs: {}, log: [],
+            pending: 'Found in the sheet (column ' + letter + (title ? ', "' + title + '"' : '') + '). Link a mail with its PI number to set it up, and set its stage.' });
+          known[id] = true;
+          added.push(sup.name + ' ' + (title || 'column ' + letter));
+        }
+        map[k] = id;
+      });
+    });
+    return added;
+  }
+
   // Applies the feed to data in place and returns what happened, for the banner.
   function apply(data, feed) {
     var report = { title: feed.title || 'Google Sheet', readAt: feed.readAt || new Date().toISOString(), matched: 0, missing: [], newRows: [] };
@@ -89,6 +123,8 @@
     (feed.openSale || []).forEach(function (r) { var k = norm(r[0]); if (k && !openSale[k]) openSale[k] = { sep: num(r[1]), now: num(r[2]) }; });
 
     var cols = orderSlots(data, feed);
+    var found = sheetOrders(data, feed, cols);
+    if (found.length) report.foundOrders = found;
     var archived = {};
     (feed.archived || []).forEach(function (id) { archived[id] = true; });
     var known = {};

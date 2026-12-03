@@ -310,9 +310,9 @@ def propose(text, subject, files, category, kind, ref, refinfo, received):
     if re.search(r"\brevised\b", text, re.I) and re.search(r"\bp\.?i\b|proforma", text, re.I):
         events.append(f"Revised PI received {short(near)}")
     events += [f[3] for f in facts]
-    if events and (order or refinfo.get("type") == "newOrder"):
-        out.append({"kind": "log", "text": ". ".join(dict.fromkeys(events)), "by": "rule",
-                    "why": "what the mail reports, with its dates"})
+    text = ". ".join(dict.fromkeys(events))
+    if events and (order or refinfo.get("type") == "newOrder") and text not in ((order or {}).get("log") or []):
+        out.append({"kind": "log", "text": text, "by": "rule", "why": "what the mail reports, with its dates"})
     return out
 
 

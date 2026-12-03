@@ -244,7 +244,9 @@ def main():
             "from": supplier_name(r["supplier"], ref) if r["supplier"] in [s["id"] for s in ref["suppliers"]] and r.get("sender_kind") == "supplier"
                     else (m["from_name"] or m["from_addr"]),
             "subject": m["subject"], "snippet": re.sub(r"\s+", " ", rules.latest_part(m["body"] or ""))[:300],
-            "attachments": [x["filename"] for x in atts], "ref": r["ref"], "found": r["found"], "proposals": proposals,
+            "attachments": [x["filename"] for x in atts],
+            "ref": dict(r["ref"], supplier=r["supplier"]) if r["ref"]["type"] == "newOrder" and r.get("supplier") else r["ref"],
+            "found": r["found"], "proposals": proposals,
             "status": r["status"], "why": r["why"], "returnStatus": r.get("return_status") or "", "auto": sorted(done),
             "replyTo": m["from_addr"] or ""})
         if not frozen and a.apply:

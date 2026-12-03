@@ -291,7 +291,11 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .mail-cats button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: inset 3px 0 0 var(--kraft); }
 .mail-cats .n { font-size: 12px; font-weight: 600; color: var(--sea-ink); }
 .cats-note { font-size: 12px; color: var(--muted); padding: 8px 10px 0; }
-.mail-list { display: grid; gap: 12px; }
+.mail-list { display: grid; gap: 12px; align-content: start; }
+/* the list and the open mail scroll on their own, each as tall as the window */
+.mail-list, .mail-panel { max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.mail-list { padding: 2px 6px 12px 2px; }
+.mail-panel { padding-right: 4px; padding-bottom: 12px; }
 .mail-show { display: flex; gap: 8px; flex-wrap: wrap; }
 .mail-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .mail-filters .field { flex: 1 1 180px; max-width: 300px; }
@@ -323,6 +327,7 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .bo-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .bo-table td, .bo-table th { vertical-align: top; }
 .bo-table .r { text-align: right; }
+.bo-table .bo-split td { background: #F0F2F5; color: var(--ink-2); font-weight: 600; font-size: 13px; }
 .bo-table tr:not(.on) td { color: var(--muted); }
 .bo-table .qty-input { width: 96px; text-align: right; }
 .bo-table .qty-input.edited { border-color: var(--kraft); background: var(--kraft-soft); }
@@ -350,7 +355,7 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .mtags { grid-column: 2 / -1; display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #ECEFF3; color: var(--ink-2); }
 .tag.cat { background: var(--kraft-soft); color: var(--kraft-ink); }
-.mail-panel { position: sticky; top: 16px; display: grid; gap: 14px; }
+.mail-panel { position: sticky; top: 12px; display: grid; gap: 14px; align-content: start; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: grid; gap: 10px; }
 .card h2 { font-family: var(--body); font-size: 18px; font-weight: 600; }
 .card h3 { font-size: 17px; }
@@ -396,6 +401,7 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 @media (max-width: 760px) {
   .maildesk { grid-template-columns: 1fr; }
   .mail-panel { position: static; }
+  .mail-list, .mail-panel { max-height: none; overflow: visible; }
 }
 
 /* ---------- settings ---------- */

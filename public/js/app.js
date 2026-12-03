@@ -147,6 +147,14 @@
   function recompute() {
     S.suppliersById = {}; S.data.suppliers.forEach(function (s) { S.suppliersById[s.id] = s; });
     S.ordersById = {}; S.data.orders.forEach(function (o) { S.ordersById[o.id] = o; });
+    // a mail with a PI number that an order now has (linked a moment ago): show it under that order straight away;
+    // the mail pipeline files it there for good on its next run
+    var byRef = {};
+    S.data.orders.forEach(function (o) { if (hasNumber(o.ref)) byRef[String(o.ref).toUpperCase()] = o; });
+    (S.data.mails || []).forEach(function (m) {
+      var o = m.ref && m.ref.type === 'newOrder' ? byRef[String(m.ref.value).toUpperCase()] : null;
+      if (o) m.ref = { type: 'order', value: o.ref, link: o.id };
+    });
     S.results = E.computeAll(S.data);
     S.byId = {}; S.results.forEach(function (r) { S.byId[r.id] = r; });
   }
@@ -720,6 +728,14 @@
   function productById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0]; }
   function returnById(id) { return (S.data.returns || []).filter(function (x) { return x.id === id; })[0]; }
   function mstate(m) { return S.data.mailState[m.id] || {}; }
+  // a suggestion that is already true of the order: the stage is reached, or the note is already there
+  function settled(p, o) {
+    if (!o) return false;
+    if (p.kind === 'stage') return o.stage >= p.stage;
+    if (p.kind === 'log') return (o.log || []).indexOf(p.text) >= 0;
+    return false;
+  }
+
   // which of the views a mail is in: needs you, updated by mail (and nothing left to do), or filed / handled
   function mailBucket(m) { return !mailDone(m) ? 'todo' : (m.auto && m.auto.length ? 'auto' : 'done'); }
 
@@ -729,7 +745,7 @@
     if (st.done) return true;
     if (!m.proposals.length) return !!(m.ref && m.ref.value) && m.status !== 'needs_review';
     var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
-    return m.proposals.every(function (p, i) { return (st.props && st.props[i]) || (p.kind === 'stage' && o && o.stage >= p.stage); });
+    return m.proposals.every(function (p, i) { return (st.props && st.props[i]) || settled(p, o); });
   }
   function propState(m, i) { var st = mstate(m); return st.props ? st.props[i] : null; }
   function stagesFor(o) { var sup = S.suppliersById[o.supplier]; return S.data.stages[(sup && sup.origin) || 'China'] || S.data.stages.China; }
@@ -755,8 +771,22 @@
     // keep a reply being typed when the screen redraws (the sheet is read again every two minutes)
     var typed = S.replyOpen && document.getElementById('reply-body')
       ? ['reply-to', 'reply-cc', 'reply-subject', 'reply-body'].map(function (k) { return document.getElementById(k).value; }) : null;
+    // and where the list and the open mail were scrolled to
+    var list = $main.querySelector('.mail-list'), panel = $main.querySelector('.mail-panel');
+    var listTop = list ? list.scrollTop : 0, panelTop = panel ? panel.scrollTop : 0, wasSel = S.mailSel;
     renderMailInner();
     if (typed && document.getElementById('reply-body')) ['reply-to', 'reply-cc', 'reply-subject', 'reply-body'].forEach(function (k, i) { document.getElementById(k).value = typed[i]; });
+    list = $main.querySelector('.mail-list'); panel = $main.querySelector('.mail-panel');
+    if (list) list.scrollTop = listTop;
+    if (panel) panel.scrollTop = S.mailSel === wasSel ? panelTop : 0;
+  }
+
+  // a new type, view or filter: the list starts from the top again
+  function renderMailTop() {
+    renderMail();
+    var list = $main.querySelector('.mail-list'), panel = $main.querySelector('.mail-panel');
+    if (list) list.scrollTop = 0;
+    if (panel) panel.scrollTop = 0;
   }
 
   function renderMailInner() {
@@ -839,7 +869,7 @@
     return '<section class="mgroup' + (h.warn ? ' warn' : '') + '">' +
       '<header class="mgroup-head"><b>' + esc(h.title) + '</b><span>' + esc(h.sub) + '</span></header>' +
       list.map(function (m) {
-        var tags = m.proposals.filter(function (p) { var oo = m.ref.type === 'order' ? S.ordersById[m.ref.link] : null; return !(p.kind === 'stage' && oo && oo.stage >= p.stage); })
+        var tags = m.proposals.filter(function (p) { var oo = m.ref.type === 'order' ? S.ordersById[m.ref.link] : null; return !settled(p, oo); })
           .map(function (p) { return '<span class="tag">' + esc(PROP_TAG[p.kind]) + '</span>'; }).join('');
         return '<button type="button" class="mrow' + (m.id === S.mailSel ? ' active' : '') + (mailDone(m) ? ' done' : '') + '" data-act="mail-open" data-id="' + m.id + '"' +
           (m.id === S.mailSel ? ' aria-current="true"' : '') + '>' +
@@ -855,6 +885,7 @@
     var st = propState(m, i), what = '', extra = '';
     var stages = o ? stagesFor(o) : null;
     if (p.kind === 'stage' && o && o.stage >= p.stage && !st) st = 'same';
+    if (p.kind === 'log' && o && (o.log || []).indexOf(p.text) >= 0 && !st) st = 'noted';
     if (p.kind === 'stage') what = 'Move to “' + stages[p.stage] + '”' + (o ? ' (now “' + stages[o.stage] + '”)' : '');
     if (p.kind === 'eta') {
       what = 'Expected in Lucknow' + (o ? ' (now ' + E.fmtDate(o.eta) + ')' : '');
@@ -892,7 +923,8 @@
       '<span class="prop-why">' + esc(p.why) + '</span>' + extra +
       '<div class="prop-act">' + (st
         ? '<span class="done-note ' + (st === 'accepted' || st === 'auto' ? 'approved' : 'skipped') + '">' +
-            (st === 'accepted' ? 'Accepted' : st === 'auto' ? 'Applied automatically from this mail' : st === 'same' ? 'Already at this stage, nothing to change' : 'Rejected') + '</span>'
+            (st === 'accepted' ? 'Accepted' : st === 'auto' ? 'Applied automatically from this mail' : st === 'same' ? 'Already at this stage, nothing to change'
+              : st === 'noted' ? 'Already in the tracking notes, nothing to add' : 'Rejected') + '</span>'
         : '<button type="button" class="btn approve small" data-act="prop-accept" data-id="' + m.id + '" data-i="' + i + '">Accept</button>' +
           '<button type="button" class="btn small" data-act="prop-reject" data-id="' + m.id + '" data-i="' + i + '">Reject</button>') + '</div>' +
       '<p class="error" id="prop-err-' + m.id + '-' + i + '" role="alert"></p>' +
@@ -906,13 +938,16 @@
       var lines = S.data.products.filter(function (p) { return (p.onOrder || []).some(function (l) { return l.order === o.id; }); });
       var urgent = lines.filter(function (p) { var x = S.byId[p.id]; return x && x.status === 'runout'; }).length;
       var docs = DOCS.filter(function (x) { return o.docs && x[0] in o.docs; });
-      return '<section class="card"><h3>Linked order: ' + esc(firstName(sup) + ', ' + orderLabel(o)) + ' <span class="ref">' + esc(o.ref) + '</span></h3>' +
+      return '<section class="card"><h3>Linked order: ' + esc(firstName(sup) + ', ' + orderLabel(o)) + ' <span class="ref">' + esc(hasNumber(o.ref) ? o.ref : 'no PI number yet') + '</span></h3>' +
         '<div class="stagebar" role="img" aria-label="Stage ' + (o.stage + 1) + ' of ' + stages.length + ': ' + esc(stages[o.stage]) + '">' +
           stages.map(function (s, i) { return '<span class="' + (i < o.stage ? 'done' : i === o.stage ? 'now' : '') + '" title="' + esc(s) + '"></span>'; }).join('') + '</div>' +
         '<p class="note-line">Now: <b>' + esc(stages[o.stage]) + '</b>' + (stages[o.stage + 1] ? '. Next: ' + esc(stages[o.stage + 1]) : '') +
           '. Lands in Lucknow about <b>' + E.fmtDate(o.eta) + '</b>.</p>' +
         (docs.length ? '<div class="docs">' + docs.map(function (x) { return '<span class="doc' + (o.docs[x[0]] ? ' have' : '') + '">' + esc(x[1]) + '</span>'; }).join('') + '</div>' : '') +
-        '<div><p class="note-line">Tracking notes</p><ol class="log">' + ((o.log || []).length ? o.log.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') : '<li>None yet</li>') + '</ol></div>' +
+        '<div><p class="note-line">Tracking notes ' + (hasNumber(o.ref)
+            ? '(each accepted note is also added, with the date, to this order\'s Status cell in the sheet\'s order tracking tab)'
+            : '(kept in the Desk orders tab only: the order tracking tab finds orders by PI number, and this one has none yet. Link a mail with its PI number to give it one)') +
+          '</p><ol class="log">' + ((o.log || []).length ? o.log.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') : '<li>None yet</li>') + '</ol></div>' +
         (o.pending ? '<p class="next"><b>Next step:</b> ' + esc(o.pending) + '</p>' : '') +
         '<p class="note-line">' + (lines.length
           ? 'Counted as on order for ' + lines.length + ' products on the order list' + (urgent ? ', ' + urgent + ' of them marked “Will run out”' : '') + '. A new arrival date moves their bars.'
@@ -932,15 +967,21 @@
         ' to Open orders, so later mails with this number file under it automatically.</p></section>';
     }
     if (r && r.value && r.type !== 'newOrder') return '';
-    return '<section class="card"><h3>Link this mail</h3><p class="note-line">' + (r && r.type === 'newOrder'
-        ? 'PI ' + esc(r.value) + ' is not in order tracking. If it belongs to an order there, choose it; a new order is created from the supplier’s own PI mail.'
+    var isPi = r && r.type === 'newOrder', supId = isPi ? r.supplier : null, sup = supId ? S.suppliersById[supId] : null;
+    // that supplier's orders first, and the one with no PI number yet chosen for you
+    var list = S.data.orders.slice().sort(function (a, b) { return (b.supplier === supId) - (a.supplier === supId); });
+    var pick = isPi ? list.filter(function (x) { return x.supplier === supId && !hasNumber(x.ref); })[0] : null;
+    return '<section class="card"><h3>' + (isPi ? 'PI ' + esc(r.value) + ' is not in order tracking yet' : 'Link this mail') + '</h3><p class="note-line">' + (isPi
+        ? 'Either it is ' + (sup ? esc(firstName(sup)) + '\'s ' : 'an ') + 'order that is open but has no PI number yet: link it, and the order takes this number (it gets its row in order tracking, and later mails file under it by themselves). Or it is a new order: create it.'
         : 'No order, invoice, AWB or Amazon order number was found. Choose the order it belongs to.') + '</p>' +
       '<label class="field">Order<select data-link="' + m.id + '"><option value="">Choose an order</option>' +
-      S.data.orders.map(function (x) {
-        return '<option value="' + x.id + '">' + esc(firstName(S.suppliersById[x.supplier]) + ', ' + orderLabel(x) + ' (' + x.ref + ')') + '</option>';
+      list.map(function (x) {
+        return '<option value="' + x.id + '"' + (pick && pick.id === x.id ? ' selected' : '') + '>' + esc(firstName(S.suppliersById[x.supplier]) + ', ' + orderLabel(x) +
+          (hasNumber(x.ref) ? ' (' + x.ref + ')' : ' (no PI number yet)')) + '</option>';
       }).join('') + '</select></label>' +
       '<p class="error" id="link-err-' + m.id + '" role="alert"></p>' +
-      '<div class="prop-act"><button type="button" class="btn primary small" data-act="link-mail" data-id="' + m.id + '">Link to this order</button></div></section>';
+      '<div class="prop-act"><button type="button" class="btn primary small" data-act="link-mail" data-id="' + m.id + '">Link to this order</button>' +
+        (isPi && sup ? '<button type="button" class="btn small" data-act="pi-new-order" data-id="' + m.id + '">Create a new order for PI ' + esc(r.value) + '</button>' : '') + '</div></section>';
   }
 
   function mailPanelHTML(m) {
@@ -967,13 +1008,14 @@
 
   // one plain sentence on top of every mail: what, if anything, she needs to do
   function todoHTML(m, o) {
-    var st = mstate(m), pending = m.proposals.filter(function (p, i) { return !(st.props && st.props[i]) && !(p.kind === 'stage' && o && o.stage >= p.stage); }).length;
+    var st = mstate(m), pending = m.proposals.filter(function (p, i) { return !(st.props && st.props[i]) && !settled(p, o); }).length;
     var autoN = (m.auto || []).length, cls = 'todo-line', text;
     if (st.done && !pending) { cls += ' ok'; text = 'Handled. Nothing more to do.'; }
     else if (pending) text = 'Check the ' + (pending === 1 ? 'suggestion' : pending + ' suggestions') + ' below: Accept what is right, Reject the rest.' + (autoN ? ' ' + autoN + ' already applied from this mail.' : '');
     else if (autoN) { cls += ' ok'; text = 'Nothing to do: ' + (o ? orderLabel(o) : 'the order') + ' was updated from this mail by itself.'; }
     else if (m.ref && m.ref.type === 'newOrder' && !m.proposals.length) text = 'This PI number is not in order tracking. Link the mail to its order below, or mark it handled.';
     else if (!m.ref || !m.ref.value) text = 'No order or number found. Link it to an order below, reply, or mark it handled if it needs nothing.';
+    else if (o) { cls += ' ok'; text = 'Nothing to do: filed under ' + firstName(S.suppliersById[o.supplier]) + ', ' + orderLabel(o) + (hasNumber(o.ref) ? ' (' + o.ref + ')' : '') + '.'; }
     else { cls += ' ok'; text = 'Nothing to do: filed under ' + (REF_KIND[m.ref.type] || m.ref.type) + ' ' + m.ref.value + (m.returnStatus ? ' (' + m.returnStatus + ')' : '') + '.'; }
     return '<p class="' + cls + '">' + esc(text) + '</p>';
   }
@@ -1036,7 +1078,7 @@
     var st = S.data.mailState[m.id] = Object.assign({ props: {} }, S.data.mailState[m.id] || {});
     st.props = Object.assign({}, st.props); st.props[i] = val;
     var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
-    if (m.proposals.every(function (p, j) { return st.props[j] || (p.kind === 'stage' && o && o.stage >= p.stage); })) st.done = true;
+    if (m.proposals.every(function (p, j) { return st.props[j] || settled(p, o); })) st.done = true;
     return API.setMailState(m.id, st);
   }
 
@@ -1053,7 +1095,9 @@
       }
       if (p.kind === 'log') {
         var t = input && input.value.trim(); if (!t) { err.textContent = 'Write the note first, or reject it.'; return; }
-        p.text = t; patch = { log: (o.log || []).concat([t]) }; msg = 'Note added to ' + orderLabel(o);
+        p.text = t;
+        if ((o.log || []).indexOf(t) >= 0) msg = 'Already in ' + orderLabel(o) + '\'s tracking notes, not added twice';
+        else { patch = { log: (o.log || []).concat([t]) }; msg = 'Note added to ' + orderLabel(o) + (hasNumber(o.ref) ? ' and to order tracking' : ''); }
       }
       if (p.kind === 'doc') { patch = { docs: Object.assign({}, o.docs) }; patch.docs[p.doc] = true; msg = DOCS.filter(function (d) { return d[0] === p.doc; })[0][1] + ' marked received'; }
       if (p.kind === 'qty') {
@@ -1110,10 +1154,32 @@
     await API.setMailState(id, S.data.mailState[id]); renderMail(); updateCounts(); toast('Mail marked as handled');
   }
 
+  function hasNumber(ref) { return /\d/.test(String(ref || '')); }
+  function ordinal(n) { var t = n % 100; return n + (t >= 11 && t <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')); }
+
   async function linkMail(id) {
     var sel = $main.querySelector('[data-link="' + id + '"]');
     if (!sel || !sel.value) { document.getElementById('link-err-' + id).textContent = 'Choose the order this mail belongs to.'; return; }
     var m = mailById(id), o = S.ordersById[sel.value];
+    // a mail with a PI number linked to an order that has none yet: the order takes the number, so it gets its row in
+    // "order tracking" and later mails with this number file under it (and update it) by themselves
+    var pi = m.ref && m.ref.type === 'newOrder' ? m.ref.value : null;
+    if (pi && !hasNumber(o.ref)) {
+      var before = JSON.parse(JSON.stringify(o));
+      o.ref = pi;
+      var note = 'PI ' + pi + ' linked from a mail of ' + E.fmtDate(m.received.slice(0, 10));
+      m.ref = { type: 'order', value: pi, link: o.id };
+      S.data.mailState[id] = Object.assign(S.data.mailState[id] || {}, { ref: m.ref });
+      try {
+        await API.updateOrder(o.id, { log: (o.log || []).concat([note]) }, before);
+        o.log = (o.log || []).concat([note]);
+        await API.setMailState(id, S.data.mailState[id]);
+        recompute(); renderMail();
+        toast(firstName(S.suppliersById[o.supplier]) + '\'s ' + orderLabel(o) + ' now has PI ' + pi + (API.writes ? ': it has a row in order tracking, and later mails with this number file under it by themselves.' : '.'));
+      } catch (e) { o.ref = before.ref; toast('Not saved: ' + conflictText(e)); renderMail(); }
+      return;
+    }
+    if (pi && hasNumber(o.ref) && o.ref !== pi) toast('Note: ' + orderLabel(o) + ' already has PI ' + o.ref + '. This mail is filed under it, but the order keeps its number.');
     m.ref = { type: 'order', value: o.ref, link: o.id };
     if (!m.proposals.length && /packing list|\bPL\b/i.test(m.subject + ' ' + m.attachments.join(' '))) {
       m.proposals = [
@@ -1123,8 +1189,29 @@
     }
     S.data.mailState[id] = Object.assign(S.data.mailState[id] || {}, { ref: m.ref, proposals: m.proposals });
     renderMail();
-    try { await API.setMailState(id, S.data.mailState[id]); toast('Filed under ' + o.ref + '. Future mails will need the number to file by themselves.'); }
+    try { await API.setMailState(id, S.data.mailState[id]); toast('Filed under ' + firstName(S.suppliersById[o.supplier]) + ', ' + orderLabel(o) + '.'); }
     catch (e) { toast('Not saved: ' + e.message); }
+  }
+
+  // a forwarder's mail with a PI number that no order has: make a new order for it (same as accepting "New order")
+  async function newOrderFromPi(id) {
+    var m = mailById(id), pi = m.ref.value, sup = S.suppliersById[m.ref.supplier];
+    var err = document.getElementById('link-err-' + id);
+    if (!sup) { err.textContent = 'Could not tell which supplier this PI is from. Link it to an order instead.'; return; }
+    var no = sup.nextOrderNo ? ordinal(sup.nextOrderNo) : 'PI ' + pi;
+    var order = { id: sup.id + '-' + pi.toLowerCase().replace(/[^a-z0-9]/g, ''), supplier: sup.id, no: no, ref: pi, stage: 0,
+      eta: E.addMonths(S.data.asOf, sup.leadMonths), docs: { insurance: false, hdfc: false, tlx: false, pl: false, boe: false, ewaybill: false },
+      pending: 'Set the stage it is at now (Update status on Open orders)', log: ['PI ' + pi + ', from a mail of ' + E.fmtDate(m.received.slice(0, 10))] };
+    try {
+      await API.createOrder(order, []);
+      S.data.orders.push(order);
+      if (sup.nextOrderNo) sup.nextOrderNo++;
+      m.ref = { type: 'order', value: pi, link: order.id };
+      S.data.mailState[id] = Object.assign(S.data.mailState[id] || {}, { ref: m.ref });
+      await API.setMailState(id, S.data.mailState[id]);
+      recompute(); renderMail();
+      toast(firstName(sup) + '\'s order for PI ' + pi + ' created. Set its stage on Open orders; later mails with this number file under it by themselves.');
+    } catch (e) { if (err) err.textContent = 'Not created: ' + conflictText(e); }
   }
 
   // =====================================================================
@@ -1232,11 +1319,21 @@
   // =====================================================================
   // Events
   // =====================================================================
+  // a button that writes to the sheet: shows "Saving…" and takes no more clicks until the sheet answers (2 to 4 seconds)
+  function busy(el, work) {
+    var label = el.textContent;
+    el.dataset.busy = '1'; el.disabled = true; el.textContent = 'Saving…';
+    Promise.resolve(work).catch(function () {}).then(function () {
+      if (document.body.contains(el)) { delete el.dataset.busy; el.disabled = false; el.textContent = label; }
+    });
+  }
+
   document.addEventListener('click', function (ev) {
     var el = ev.target.closest('[data-act], [data-filter]');
     if (!el) return;
     if (el.dataset.filter) { S.filter = el.dataset.filter; S.search = ''; renderReorder(); return; }
     var id = el.dataset.id, sid = el.dataset.sup;
+    if (el.dataset.busy) return;   // still saving the first click
     switch (el.dataset.act) {
       case 'toggle': S.expanded[id] = !S.expanded[id]; rerenderLine(id); break;
       case 'approve': approve(id); break;
@@ -1257,21 +1354,22 @@
       case 'save-draft': saveDraft(sid); break;
       case 'edit-order': S.editingOrder = id; renderOrders(); break;
       case 'cancel-order': S.editingOrder = null; renderOrders(); break;
-      case 'save-order': saveOrder(id); break;
+      case 'save-order': busy(el, saveOrder(id)); break;
       case 'arrive-order': S.arrivingOrder = id; S.editingOrder = null; renderOrders(); var f0 = $main.querySelector('[data-arrival] input'); if (f0) f0.focus(); break;
       case 'cancel-arrival': S.arrivingOrder = null; renderOrders(); break;
-      case 'confirm-arrival': confirmArrival(id); break;
-      case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMail(); break;
-      case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMail(); break;
-      case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailCat = 'all'; S.mailSel = null; renderMail(); break;
+      case 'confirm-arrival': busy(el, confirmArrival(id)); break;
+      case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMailTop(); break;
+      case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMailTop(); break;
+      case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailCat = 'all'; S.mailSel = null; renderMailTop(); break;
       case 'reply-open': S.replyOpen = id; renderMail(); var rb = document.getElementById('reply-body'); if (rb) { rb.focus(); rb.setSelectionRange(rb.value.indexOf('\n\n') + 2, rb.value.indexOf('\n\n') + 2); } break;
       case 'reply-cancel': S.replyOpen = null; renderMail(); break;
-      case 'reply-send': sendReply(id); break;
+      case 'reply-send': busy(el, sendReply(id)); break;
+      case 'pi-new-order': busy(el, newOrderFromPi(id)); break;
       case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
-      case 'prop-accept': acceptProp(id, parseInt(el.dataset.i, 10)); break;
-      case 'prop-reject': rejectProp(id, parseInt(el.dataset.i, 10)); break;
-      case 'mail-done': markMailDone(id); break;
-      case 'link-mail': linkMail(id); break;
+      case 'prop-accept': busy(el, acceptProp(id, parseInt(el.dataset.i, 10))); break;
+      case 'prop-reject': busy(el, rejectProp(id, parseInt(el.dataset.i, 10))); break;
+      case 'mail-done': busy(el, markMailDone(id)); break;
+      case 'link-mail': busy(el, linkMail(id)); break;
       case 'save-settings': saveSettings(); break;
       case 'read-sheet': readSheet(true); break;
       case 'reset-sample':
@@ -1292,7 +1390,7 @@
     if (t.dataset && t.dataset.upload && t.files && t.files[0]) upload(t.dataset.upload, t.files[0]);
     if (t.dataset && t.dataset.mailfilter) {
       if (t.dataset.mailfilter === 'from') S.mailFrom = t.value; else S.mailWhen = t.value;
-      S.mailSel = null; renderMail();
+      S.mailSel = null; renderMailTop();
     }
   });
 

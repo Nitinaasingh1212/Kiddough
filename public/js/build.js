@@ -43,24 +43,51 @@
     return t;
   }
 
-  // ---------------- starting a build
+  // ---------------- starting a build: empty, then filled from what is approved on Today's order list
   function start(supplier) {
-    var saved = (S().data.builds || []).filter(function (b) { return b.supplier === supplier && b.status !== 'sent'; })
-      .sort(function (a, b) { return String(a.savedOn) < String(b.savedOn) ? 1 : -1; })[0];
-    var s = sup(supplier), c = catalogues()[supplier];
-    B = { supplier: supplier, id: 'b' + Date.now().toString(36), po: {}, pi: {}, piEdited: {}, date: today(),
-      poNo: 'KD-PO-' + C.firstName(s).toUpperCase() + '-' + (s.nextOrderNo || ''), piNo: 'JC' + today().replace(/-/g, ''), savedAt: null, savedBy: null };
-    if (saved) {
-      B.id = saved.id; B.poNo = saved.poNo || B.poNo; B.piNo = saved.piNo || B.piNo; B.savedAt = saved.savedOn; B.savedBy = saved.savedBy;
-      (saved.lines || []).forEach(function (l) { B.po[l.row] = l.po || 0; if (l.piEdited) { B.pi[l.row] = l.pi; B.piEdited[l.row] = true; } });
-      return;
-    }
-    c.rows.forEach(function (x) {
-      if (!x.productId) return;
-      var d = C.decision(x.productId), r = S().byId[x.productId];
-      var q = d ? (d.action === 'approved' ? d.qty : 0) : (r && (r.status === 'runout' || r.status === 'order') ? r.qty : 0);
-      if (q > 0) B.po[x.row] = q;
+    var s = sup(supplier);
+    B = { supplier: supplier, id: 'b' + Date.now().toString(36), po: {}, pi: {}, poEdited: {}, piEdited: {}, date: today(),
+      poNo: 'KD-PO-' + C.firstName(s).toUpperCase() + (s.nextOrderNo ? '-' + s.nextOrderNo : ''), piNo: 'JC' + today().replace(/-/g, ''),
+      savedAt: null, savedBy: null, openedDraft: null };
+  }
+
+  // approved quantities fill PO qty; a row changed by hand on this screen keeps its number
+  function followApprovals() {
+    cat().rows.forEach(function (x) {
+      if (!x.productId || B.poEdited[x.row]) return;
+      var d = C.decision(x.productId);
+      if (d && d.action === 'approved' && d.qty > 0) B.po[x.row] = d.qty; else delete B.po[x.row];
     });
+  }
+  function approvedLines() {
+    return S().results.filter(function (r) { var d = C.decision(r.id); return r.supplier.id === B.supplier && d && d.action === 'approved' && d.qty > 0; });
+  }
+  function drafts() {
+    return (S().data.builds || []).filter(function (b) { return b.supplier === B.supplier && b.status !== 'replaced'; })
+      .sort(function (a, b) { return String(a.savedOn) < String(b.savedOn) ? 1 : -1; });
+  }
+  function openDraft(id) {
+    var d = drafts().filter(function (b) { return b.id === id; })[0];
+    if (!d) return;
+    start(B.supplier);
+    B.id = d.id; B.poNo = d.poNo || B.poNo; B.piNo = d.piNo || B.piNo; B.savedAt = d.savedOn; B.savedBy = d.savedBy; B.openedDraft = d.id;
+    if (d.totals && d.totals.date) B.date = d.totals.date;
+    cat().rows.forEach(function (x) { if (x.productId) B.poEdited[x.row] = true; });   // the draft's numbers, not today's approvals
+    (d.lines || []).forEach(function (l) { B.po[l.row] = l.po || 0; if (l.piEdited) { B.pi[l.row] = l.pi; B.piEdited[l.row] = true; } });
+  }
+
+  function draftsHTML() {
+    var ds = drafts();
+    return '<section class="panel"><h2>Saved drafts</h2><p>Each <b>Save draft</b> keeps the PO and PI quantities in the sheet\'s <b>PO builds</b> tab' +
+      (C.API.writes ? '' : ' (in this browser while the site runs on sample data)') + ', so every desk user can open it and the confirmed PI can be compared with it.</p>' +
+      (ds.length ? '<div class="table-wrap"><table class="table"><thead><tr><th>PO number</th><th>PI number</th><th>Saved</th><th>By</th><th class="r">Lines</th><th class="r">CBM</th><th class="r">Amount</th><th></th></tr></thead><tbody>' +
+        ds.map(function (d) {
+          var t = d.totals || {};
+          return '<tr' + (d.id === B.openedDraft ? ' class="on"' : '') + '><td>' + C.esc(d.poNo || '') + '</td><td>' + C.esc(d.piNo || '') + '</td><td>' + C.esc(String(d.savedOn || '')) + '</td><td>' + C.esc(d.savedBy || '') +
+            '</td><td class="r">' + (d.lines || []).length + '</td><td class="r">' + (t.cbm != null ? t.cbm : '') + '</td><td class="r">' + (t.amount != null ? '$' + C.fmt(t.amount) : '') + '</td>' +
+            '<td>' + (d.id === B.openedDraft ? '<span class="prop-why">open now</span>' : '<button type="button" class="btn small" data-act="bo-open" data-build="' + C.esc(d.id) + '">Open</button>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+        : '<p class="note-line">No drafts saved yet for ' + C.esc(C.firstName(sup(B.supplier))) + '.</p>') + '</section>';
   }
 
   // ---------------- drawing
@@ -128,10 +155,12 @@
       return;
     }
     if (!B || withCat.indexOf(B.supplier) < 0) start(withCat[0]);
+    followApprovals();
     var s = sup(B.supplier), ls = lines(), t = totals(ls);
-    var approved = S().results.filter(function (r) { var d = C.decision(r.id); return r.supplier.id === B.supplier && d && d.action === 'approved'; }).length;
-    var onPi = ls.filter(function (l) { return l.po > 0 && l.x.productId; }).map(function (l) { return l.x.productId; });
-    var missing = S().results.filter(function (r) { var d = C.decision(r.id); return r.supplier.id === B.supplier && d && d.action === 'approved' && d.qty > 0 && onPi.indexOf(r.id) < 0; });
+    var approved = approvedLines().length;
+    var onPi = cat().rows.map(function (x) { return x.productId; });
+    var missing = approvedLines().filter(function (r) { return onPi.indexOf(r.id) < 0; });
+    var edited = Object.keys(B.poEdited).length && !B.openedDraft;
     $main.innerHTML =
       '<section class="day"><h1>Build order</h1>' +
         '<p class="lede">Turn the approved quantities into ' + C.esc(C.firstName(s)) + '\'s PO and a suggested PI. PO quantities are in our packs; ' +
@@ -143,22 +172,31 @@
           '<label class="field">PI number (suggested)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '"></label>' +
           '<label class="field">Date<input type="date" data-bo="date" value="' + B.date + '"></label>' +
         '</div>' +
-        '<p class="note-line">' + (approved ? approved + ' lines approved for ' + C.esc(C.firstName(s)) + ' on Today\'s order list. ' : 'Nothing approved for ' + C.esc(C.firstName(s)) + ' yet, so PO quantities start from the suggestions. ') +
-          (B.savedAt ? 'Draft saved ' + C.esc(String(B.savedAt)) + (B.savedBy ? ' by ' + C.esc(B.savedBy) : '') + '.' : 'Not saved yet.') + '</p>' +
+        (B.openedDraft
+          ? '<p class="note-line">Showing the saved draft ' + C.esc(B.poNo) + ' (saved ' + C.esc(String(B.savedAt)) + (B.savedBy ? ' by ' + C.esc(B.savedBy) : '') + '). Press <b>Clear</b> to go back to today\'s approved lines.</p>'
+          : approved
+            ? '<p class="note-line">' + approved + ' line' + (approved > 1 ? 's' : '') + ' approved for ' + C.esc(C.firstName(s)) + ' on Today\'s order list ' + (approved > 1 ? 'are' : 'is') + ' in the PO below. ' +
+              'Approve or skip more there and they show here. ' + (edited ? 'You changed some quantities here; <b>Clear</b> puts them back to the approved ones. ' : '') +
+              (B.savedAt ? 'Draft saved ' + C.esc(String(B.savedAt)) + (B.savedBy ? ' by ' + C.esc(B.savedBy) : '') + '.' : '') + '</p>'
+            : '<div class="todo-line">Nothing approved for ' + C.esc(C.firstName(s)) + ' yet. Approve lines on <a href="#/reorder">Today\'s order list</a> (Approve, or Approve all for ' +
+              C.esc(C.firstName(s)) + '), and they appear here with their cartons, CBM and amount. You can also type quantities below.</div>') +
         (missing.length ? '<p class="note-line warn">Approved but not on ' + C.esc(C.firstName(s)) + '\'s PI (needs carton size, CBM and price in the Supplier catalogue): ' + missing.map(function (r) { return C.esc(r.product.name); }).join(', ') + '.</p>' : '') +
         '<div id="bo-meter">' + meterHTML(t) + '</div><div id="bo-suggest">' + suggestHTML(ls, t) + '</div>' +
         '<div class="bo-actions">' +
           '<button type="button" class="btn primary" data-act="bo-save">Save draft</button>' +
           '<button type="button" class="btn" data-act="bo-download" data-kind="po">Download PO (.xlsx)</button>' +
           '<button type="button" class="btn" data-act="bo-download" data-kind="pi">Download suggested PI (.xlsx)</button>' +
-          '<button type="button" class="btn quiet" data-act="bo-reset">Start again from today\'s list</button>' +
+          '<button type="button" class="btn quiet" data-act="bo-clear">Clear (back to the approved lines)</button>' +
         '</div><p class="error" id="bo-err" role="alert"></p>' +
       '</section>' +
       '<section class="panel"><div class="table-wrap"><table class="table bo-table"><thead><tr><th>Product</th><th class="r">Suggested</th><th class="r">PO qty</th>' +
         '<th class="r">PI qty</th><th class="r">Cartons</th><th class="r">CBM</th><th class="r">Amount</th></tr></thead><tbody>' +
-        ls.map(rowHTML).join('') + '</tbody><tfoot><tr><th>Total</th><td></td><td></td><td></td>' +
+        ls.filter(function (l) { return l.po > 0 || l.pi > 0; }).map(rowHTML).join('') +
+        (ls.some(function (l) { return !(l.po > 0 || l.pi > 0); }) ? '<tr class="bo-split"><td colspan="7">Other items on ' + C.esc(C.firstName(s)) + '\'s PI: type a PO qty to add one</td></tr>' : '') +
+        ls.filter(function (l) { return !(l.po > 0 || l.pi > 0); }).map(rowHTML).join('') + '</tbody><tfoot><tr><th>Total</th><td></td><td></td><td></td>' +
         '<td class="r" id="bo-t-cartons">' + round2(t.cartons) + '</td><td class="r" id="bo-t-cbm">' + round2(t.cbm) + '</td><td class="r" id="bo-t-amount">$' + C.fmt(t.amount) +
-        '<span class="bo-sub" id="bo-t-deposit">30% deposit $' + C.fmt(t.deposit) + '</span></td></tr></tfoot></table></div></section>';
+        '<span class="bo-sub" id="bo-t-deposit">30% deposit $' + C.fmt(t.deposit) + '</span></td></tr></tfoot></table></div></section>' +
+      draftsHTML();
   }
 
   // update numbers in place, so typing isn't interrupted
@@ -192,9 +230,14 @@
     var t = totals(lines()), err = document.getElementById('bo-err');
     err.textContent = '';
     try {
-      await C.API.saveBuild({ buildId: B.id, supplier: B.supplier, poNo: B.poNo, piNo: B.piNo, status: 'draft', lines: savedLines(),
-        totals: { cartons: round2(t.cartons), cbm: round2(t.cbm), amount: round2(t.amount), date: B.date } });
+      var build = { buildId: B.id, supplier: B.supplier, poNo: B.poNo, piNo: B.piNo, status: 'draft', lines: savedLines(),
+        totals: { cartons: round2(t.cartons), cbm: round2(t.cbm), amount: round2(t.amount), date: B.date } };
+      if (!build.lines.length) { err.textContent = 'There is nothing to save yet: approve lines on Today\'s order list, or type quantities.'; return; }
+      await C.API.saveBuild(build);
       B.savedAt = new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); B.savedBy = S().signedIn || null;
+      // show it in Saved drafts now, without waiting for the sheet to be read again
+      S().data.builds = (S().data.builds || []).filter(function (b) { return b.id !== B.id; }).concat([{ id: B.id, supplier: B.supplier,
+        poNo: B.poNo, piNo: B.piNo, lines: build.lines, totals: build.totals, status: 'draft', savedOn: B.savedAt, savedBy: B.savedBy }]);
       C.toast(C.API.writes ? 'Draft saved to the sheet (PO builds tab)' : 'Draft saved in this browser');
       render();
     } catch (e) { err.textContent = 'Not saved: ' + e.message; }
@@ -244,7 +287,7 @@
       if (!k || !B) return;
       if (k === 'po' || k === 'pi') {
         var row = +el.dataset.row, v = Math.max(0, Math.round(+el.value || 0));
-        if (k === 'po') { B.po[row] = v; }
+        if (k === 'po') { B.po[row] = v; B.poEdited[row] = true; }
         else { B.pi[row] = v; B.piEdited[row] = el.value !== ''; el.classList.toggle('edited', el.value !== ''); }
         refresh();
       } else if (k === 'poNo' || k === 'piNo' || k === 'date') B[k] = el.value;
@@ -258,11 +301,13 @@
       var act = el.dataset.act;
       if (act === 'bo-save') save();
       if (act === 'bo-download') download(el.dataset.kind);
-      if (act === 'bo-reset') { (S().data.builds || []).forEach(function (b) { if (b.id === B.id) b.status = 'replaced'; }); var s0 = B.supplier; B = null; start(s0); B.id = 'b' + Date.now().toString(36); render(); }
+      if (act === 'bo-clear') { start(B.supplier); render(); C.toast('Back to the lines approved on Today\'s order list'); }
+      if (act === 'bo-open') { openDraft(el.dataset.build); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
       if (act === 'bo-carton') {
         var x = cat().rows.filter(function (r) { return r.row === +el.dataset.row; })[0];
         var step = (x.perCarton || 1) / (x.piecesPerUnit || 1);
         B.po[x.row] = Math.max(0, (B.po[x.row] || 0) + (+el.dataset.dir) * step);
+        B.poEdited[x.row] = true;
         delete B.piEdited[x.row];
         render();
       }
