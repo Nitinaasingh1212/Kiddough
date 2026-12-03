@@ -293,6 +293,42 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .cats-note { font-size: 12px; color: var(--muted); padding: 8px 10px 0; }
 .mail-list { display: grid; gap: 12px; }
 .mail-show { display: flex; gap: 8px; flex-wrap: wrap; }
+.mail-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.mail-filters .field { flex: 1 1 180px; max-width: 300px; }
+.todo-line { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: var(--amber-soft); color: var(--amber-ink); font-weight: 500; }
+.todo-line.ok { background: var(--green-soft); color: var(--green-ink); }
+.reply-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.reply-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; flex: 1 1 100%; }
+.reply-box { display: grid; gap: 10px; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #FAFBFC; }
+.done-note.bad { color: var(--red-ink); }
+
+/* ---------- build order ---------- */
+.bo-head { display: grid; gap: 12px; }
+.bo-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.bo-meter { display: grid; gap: 6px; padding: 12px 14px; border-radius: 8px; background: #F0F2F5; }
+.bo-meter-top { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.bo-meter-top b { font-family: var(--cond); font-size: 24px; }
+.bo-meter-top span { color: var(--muted); font-size: 14px; }
+.bo-bar { position: relative; height: 14px; border-radius: 7px; background: #DDE2E9; overflow: hidden; }
+.bo-bar .band { position: absolute; top: 0; bottom: 0; background: rgba(46, 125, 79, .28); }
+.bo-bar .fill { position: absolute; left: 0; top: 3px; bottom: 3px; border-radius: 4px; background: var(--sea); }
+.bo-meter.ok .bo-bar .fill { background: var(--green); }
+.bo-meter.over .bo-bar .fill { background: var(--red); }
+.bo-meter-msg { margin: 0; font-weight: 500; }
+.bo-meter.ok .bo-meter-msg { color: var(--green-ink); }
+.bo-meter.over .bo-meter-msg { color: var(--red-ink); }
+.bo-suggest h3 { font-size: 16px; margin-bottom: 6px; }
+.bo-suggest ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bo-suggest li { display: flex; gap: 10px; justify-content: space-between; align-items: center; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.bo-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.bo-table td, .bo-table th { vertical-align: top; }
+.bo-table .r { text-align: right; }
+.bo-table tr:not(.on) td { color: var(--muted); }
+.bo-table .qty-input { width: 96px; text-align: right; }
+.bo-table .qty-input.edited { border-color: var(--kraft); background: var(--kraft-soft); }
+.bo-sub { display: block; font-size: 12px; color: var(--muted); }
+.bo-sub.warn, .note-line.warn { color: var(--amber-ink); }
+.bo-table tfoot th, .bo-table tfoot td { font-weight: 600; border-top: 2px solid var(--line-2); }
 .mgroup { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .mgroup-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 8px 14px; background: #F0F2F5; border-bottom: 1px solid var(--line); }
 .mgroup.warn .mgroup-head { background: var(--amber-soft); }

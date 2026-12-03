@@ -15,6 +15,9 @@
  *     order tracking archive the matching rows moved out of "order tracking", unchanged
  *     Desk log               every change the website (or the mail pipeline, as "mail") made
  *     Desk mails             the ops mailbox's mails, sorted by mail-pipeline/sync.py, with what the desk did with each
+ *     Desk replies           replies typed on the website; the mail pipeline saves each one as a Gmail draft
+ *     Supplier catalogue     one row per line of a supplier's PI (carton size, CBM, price); the desk can edit it
+ *     PO builds              PO and suggested PI quantities saved from the Build order screen
  *
  * Set up (once):
  *   1. In the Google Sheet: Extensions → Apps Script. Replace everything in Code.gs with this file.
@@ -41,7 +44,10 @@ const TABS = {
   deskArchive: 'Desk orders archive',
   trackingArchive: 'order tracking archive',
   log: 'Desk log',
-  mails: 'Desk mails'                        // written by the mail pipeline (mail-pipeline/sync.py), read by the Mails screen
+  mails: 'Desk mails',                       // written by the mail pipeline (mail-pipeline/sync.py), read by the Mails screen
+  replies: 'Desk replies',                   // replies typed on the website; the mail pipeline saves each as a Gmail draft
+  catalogue: 'Supplier catalogue',           // one row per line of a supplier's PI: carton size, CBM, price (tools/import_catalogue.py)
+  builds: 'PO builds'                        // PO / suggested PI quantities saved from the Build order screen
 };
 
 // Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
@@ -53,10 +59,15 @@ const DESK_HEAD = ['Order id', 'Supplier', 'Order no', 'Ref', 'Order column', 'S
   'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by'];
 const ARCHIVE_HEAD = DESK_HEAD.concat(['Archived on', 'Archived by', 'Why', 'Received']);
 const LOG_HEAD = ['When', 'Who', 'Change', 'Tab', 'Row', 'Column', 'Old', 'New'];
-// One row per mail. Columns A to N come from the mail pipeline; O to Q are the desk's (handled, accepted, linked).
+// One row per mail. Columns A to N and R come from the mail pipeline; O to Q are the desk's (handled, accepted, linked).
 const MAIL_HEAD = ['Mail id', 'Received', 'Category', 'From', 'Subject', 'Snippet', 'Attachments', 'Ref', 'Found',
-  'Proposals', 'Status', 'Why', 'Courier status', 'Applied from mail', 'Desk state', 'Desk updated on', 'Desk updated by'];
+  'Proposals', 'Status', 'Why', 'Courier status', 'Applied from mail', 'Desk state', 'Desk updated on', 'Desk updated by', 'Reply to'];
 const MAIL_DESK_COL = 15;   // O: Desk state
+const MAIL_REPLYTO_COL = 18; // R: the sender's address, for replies
+const REPLY_HEAD = ['Reply id', 'Mail id', 'To', 'Cc', 'Subject', 'Body', 'Requested by', 'Requested on', 'Status', 'Note', 'Done on'];
+const CAT_HEAD = ['Supplier', 'PI row', 'No', 'Item', 'Description', 'ASIN', 'Product id', 'Qty per carton', 'Pieces per our unit',
+  'Carton size', 'CBM per carton', 'N.W', 'G.W', 'Unit price USD', 'Note'];
+const BUILD_HEAD = ['Build id', 'Supplier', 'Saved on', 'Saved by', 'PO no', 'PI no', 'Lines', 'Totals', 'Status'];
 
 // =====================================================================================
 // Reading
@@ -104,7 +115,12 @@ function doGet(e) {
       deskOrders: readDeskOrders(ss, tz),
       archived: readArchivedIds(ss),
       mails: readMails(ss),
-      mailsSyncedAt: PropertiesService.getScriptProperties().getProperty('MAILS_SYNCED_AT') || null
+      mailsSyncedAt: PropertiesService.getScriptProperties().getProperty('MAILS_SYNCED_AT') || null,
+      replies: readTable(ss, TABS.replies, REPLY_HEAD, ['id', 'mailId', 'to', 'cc', 'subject', 'body', 'by', 'on', 'status', 'note', 'doneOn']),
+      catalogue: readTable(ss, TABS.catalogue, CAT_HEAD, ['supplier', 'row', 'no', 'item', 'desc', 'asin', 'productId', 'perCarton',
+        'piecesPerUnit', 'cartonSize', 'cbm', 'nw', 'gw', 'price', 'note']),
+      builds: readTable(ss, TABS.builds, BUILD_HEAD, ['id', 'supplier', 'savedOn', 'savedBy', 'poNo', 'piNo', 'lines', 'totals', 'status'])
+        .map(function (b) { b.lines = parseJson(b.lines, []); b.totals = parseJson(b.totals, {}); return b; })
     });
   } catch (err) {
     return reply({ ok: false, error: String(err && err.message || err) });
@@ -138,8 +154,23 @@ function readMails(ss) {
         id: String(r[0]).trim(), received: String(r[1]), category: String(r[2]), from: String(r[3]), subject: String(r[4]),
         snippet: String(r[5]), attachments: parseJson(r[6], []), ref: parseJson(r[7], { type: null, value: null, link: null }),
         found: parseJson(r[8], []), proposals: parseJson(r[9], []), status: String(r[10]), why: String(r[11]),
-        returnStatus: String(r[12] || ''), auto: parseJson(r[13], []), desk: parseJson(r[14], null)
+        returnStatus: String(r[12] || ''), auto: parseJson(r[13], []), desk: parseJson(r[14], null),
+        replyTo: String(r[17] || '')
       };
+    });
+}
+
+// A tab as a list of objects with the given keys; [] when the tab doesn't exist yet. Dates come back as text.
+function readTable(ss, name, head, keys) {
+  const sh = ss.getSheetByName(name);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const tz = ss.getSpreadsheetTimeZone();
+  return sh.getRange(2, 1, sh.getLastRow() - 1, head.length).getValues()
+    .filter(function (r) { return String(r[0]).trim(); })
+    .map(function (r) {
+      const o = {};
+      keys.forEach(function (k, i) { o[k] = r[i] instanceof Date ? dateText(r[i], tz, true) : r[i]; });
+      return o;
     });
 }
 
@@ -175,6 +206,10 @@ function doPost(e) {
     else if (body.action === 'arrived') out = arrived(ctx, body);
     else if (body.action === 'syncMails') out = syncMails(ctx, body);
     else if (body.action === 'mailState') out = mailState(ctx, body);
+    else if (body.action === 'queueReply') out = queueReply(ctx, body);
+    else if (body.action === 'replyStatus') out = replyStatus(ctx, body);
+    else if (body.action === 'setCatalogue') out = setCatalogue(ctx, body);
+    else if (body.action === 'saveBuild') out = saveBuild(ctx, body);
     else throw new Error('Unknown change "' + body.action + '".');
     return reply(Object.assign({ ok: true, changed: ctx.log.length }, out));
   } catch (err) {
@@ -198,20 +233,85 @@ function syncMails(ctx, b) {
     const vals = [m.id, m.received || '', m.category || '', m.from || '', m.subject || '', m.snippet || '',
       JSON.stringify(m.attachments || []), JSON.stringify(m.ref || {}), JSON.stringify(m.found || []),
       JSON.stringify(m.proposals || []), m.status || '', m.why || '', m.returnStatus || '', JSON.stringify(m.auto || [])];
+    const replyTo = m.replyTo || '';
     if (at[m.id] != null) {
       const r = rows[at[m.id]];
-      if (vals.some(function (v, i) { return String(r[i]) !== String(v); })) { for (let i = 0; i < pipe; i++) r[i] = vals[i]; updated++; }
+      while (r.length < width) r.push('');
+      if (vals.some(function (v, i) { return String(r[i]) !== String(v); }) || String(r[MAIL_REPLYTO_COL - 1]) !== replyTo) {
+        for (let i = 0; i < pipe; i++) r[i] = vals[i];
+        r[MAIL_REPLYTO_COL - 1] = replyTo;
+        updated++;
+      }
     } else {
       at[m.id] = rows.length;
-      rows.push(vals.concat(['', '', '']));
+      rows.push(vals.concat(['', '', '', replyTo]));
       added++;
     }
   });
+  rows.forEach(function (r) { while (r.length < width) r.push(''); });
+  sh.getRange(1, 1, 1, width).setValues([MAIL_HEAD]);   // tabs made before a column was added get its title
   if (rows.length) sh.getRange(2, 1, rows.length, width).setValues(rows);
   const when = stamp(ctx);
   PropertiesService.getScriptProperties().setProperty('MAILS_SYNCED_AT', when);
   if (added || updated) ctx.log.push([when, ctx.who, ctx.action, TABS.mails, '', '', '', added + ' added, ' + updated + ' updated']);
   return { added: added, updated: updated, total: rows.length };
+}
+
+// From the website: a reply typed by a desk user. The mail pipeline picks up "queued" rows and saves each one
+// as a Gmail draft in the ops mailbox, threaded under the original mail; she sends it from Gmail.
+function queueReply(ctx, b) {
+  need(b, ['mailId', 'to', 'subject', 'body']);
+  if (!/^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/.test(String(b.to).trim())) throw new Error('The To address doesn\'t look like an email address.');
+  const sh = ensureTab(ctx.ss, TABS.replies, REPLY_HEAD, [1, 2]);
+  const id = 'r' + ctx.now.getTime().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  sh.getRange(sh.getLastRow() + 1, 1, 1, REPLY_HEAD.length).setValues([[id, b.mailId, String(b.to).trim(), String(b.cc || '').trim(),
+    String(b.subject).slice(0, 300), String(b.body).slice(0, 20000), ctx.who, stamp(ctx), 'queued', '', '']]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.replies, id, '', '', 'reply to ' + b.to + ' queued']);
+  return { replyId: id };
+}
+
+// From the mail pipeline: what happened to a queued reply (draft saved, or why not).
+function replyStatus(ctx, b) {
+  need(b, ['replyId', 'status']);
+  const sh = ctx.ss.getSheetByName(TABS.replies);
+  const row = sh ? findRow(sh, 1, b.replyId) : 0;
+  if (!row) throw new Error('No reply ' + b.replyId + ' in the Desk replies tab.');
+  sh.getRange(row, 9, 1, 3).setValues([[b.status, String(b.note || ''), stamp(ctx)]]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.replies, b.replyId, 'I' + row, 'queued', b.status]);
+  return { replyId: b.replyId };
+}
+
+// From tools/import_catalogue.py: adds a supplier's PI lines, or refreshes them when replace is true.
+// Without replace, rows already in the tab are kept as the desk edited them.
+function setCatalogue(ctx, b) {
+  need(b, ['supplier', 'rows']);
+  const sh = ensureTab(ctx.ss, TABS.catalogue, CAT_HEAD, [1, 3, 6, 7, 10]);
+  const last = sh.getLastRow();
+  const rows = last >= 2 ? sh.getRange(2, 1, last - 1, CAT_HEAD.length).getValues() : [];
+  const at = {};
+  rows.forEach(function (r, i) { at[String(r[0]) + '|' + String(r[1])] = i; });
+  let added = 0, replaced = 0;
+  b.rows.forEach(function (x) {
+    const vals = [b.supplier, x.row, x.no || '', x.item || '', x.desc || '', x.asin || '', x.productId || '', x.perCarton || '',
+      x.piecesPerUnit || 1, x.cartonSize || '', x.cbm || '', x.nw || '', x.gw || '', x.price || '', x.note || ''];
+    const k = b.supplier + '|' + x.row;
+    if (at[k] == null) { at[k] = rows.length; rows.push(vals); added++; }
+    else if (b.replace) { rows[at[k]] = vals; replaced++; }
+  });
+  if (rows.length) sh.getRange(2, 1, rows.length, CAT_HEAD.length).setValues(rows);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.catalogue, b.supplier, '', '', added + ' added, ' + replaced + ' replaced']);
+  return { added: added, replaced: replaced };
+}
+
+// From the Build order screen: a PO / suggested PI, saved so PO, suggested PI and confirmed PI can be compared later.
+function saveBuild(ctx, b) {
+  need(b, ['buildId', 'supplier', 'lines']);
+  const sh = ensureTab(ctx.ss, TABS.builds, BUILD_HEAD, [1, 5, 6]);
+  const row = findRow(sh, 1, b.buildId) || sh.getLastRow() + 1;
+  sh.getRange(row, 1, 1, BUILD_HEAD.length).setValues([[b.buildId, b.supplier, stamp(ctx), ctx.who, b.poNo || '', b.piNo || '',
+    JSON.stringify(b.lines), JSON.stringify(b.totals || {}), b.status || 'draft']]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.builds, b.buildId, 'row ' + row, '', (b.lines || []).length + ' lines, ' + (b.status || 'draft')]);
+  return { buildId: b.buildId };
 }
 
 // From the website: a desk user marked a mail handled, accepted or rejected a proposal, or linked it to an order.
@@ -225,7 +325,7 @@ function mailState(ctx, b) {
   const value = JSON.stringify(b.state || {});
   if (old !== value) {
     sh.getRange(row, MAIL_DESK_COL, 1, 3).setValues([[value, stamp(ctx), ctx.who]]);
-    ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.mails, b.mailId, 'N' + row, old, value]);
+    ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.mails, b.mailId, 'O' + row, old, value]);
   }
   return { mailId: b.mailId };
 }

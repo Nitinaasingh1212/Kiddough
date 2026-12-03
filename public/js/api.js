@@ -57,6 +57,9 @@
       d.decisions = s.decisions || {};
       d.mailState = s.mailState || {};
       d.drafts = s.drafts || [];
+      d.catalogue = clone(root.SUPPLIER_CATALOGUE || {});
+      d.builds = s.builds || [];
+      d.replies = [];
       return wait(d);
     },
     saveDecision: function (dec) {
@@ -91,6 +94,13 @@
       var s = readStore(); s.mailState = s.mailState || {};
       s.mailState[id] = state; writeStore(s); return wait({ ok: true });
     },
+    saveBuild: function (b) {
+      var s = readStore();
+      s.builds = (s.builds || []).filter(function (x) { return x.id !== b.buildId; }).concat([{ id: b.buildId, supplier: b.supplier, poNo: b.poNo,
+        piNo: b.piNo, lines: b.lines, totals: b.totals, status: b.status, savedOn: new Date().toLocaleString('en-GB'), savedBy: null }]);
+      writeStore(s); return wait({ ok: true });
+    },
+    queueReply: function () { return Promise.reject(new Error('Replies need the live sheet and the mail pipeline.')); },
     saveSettings: function (payload) {
       var s = readStore();
       s.rules = payload.rules;
@@ -233,6 +243,13 @@
         lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }),
         trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
       }));
+    },
+    // Build order drafts: into the PO builds tab
+    saveBuild: function (b) { return WRITES ? sheetWrite('saveBuild', b) : mock.saveBuild(b); },
+    // a reply typed on the Mails screen: queued in the Desk replies tab; the mail pipeline saves it as a Gmail draft
+    queueReply: function (r) {
+      if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.queueReply(r);
+      return sheetWrite('queueReply', r);
     },
     // handled / accepted / rejected / linked: into the Desk mails tab, so every desk user sees it
     setMailState: async function (id, state) {

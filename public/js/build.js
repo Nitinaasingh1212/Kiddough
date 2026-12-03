@@ -1,0 +1,273 @@
+/*
+  Build order: turns today's approved quantities into the supplier's PO and a suggested PI.
+
+  One row per line of the supplier's PI (public/js/catalogue.js, or the sheet's "Supplier catalogue" tab):
+    Suggested   from the reorder maths, in our units (packs)
+    PO qty      what we want, in our units. Starts from what was approved on Today's order list
+    PI qty      what we expect the supplier to confirm, in the PI's units (pieces for bulk items),
+                rounded up to full cartons. Can be changed by hand
+    Cartons, CBM, Amount   from the PI qty
+  A container meter compares total CBM with the target (Jenny: 30 ± 1) and lists what to add or cut.
+  Downloads fill the supplier's own .xlsx (js/xlsxfill.js): the PO with our quantities, the suggested PI
+  with full-carton quantities. Drafts are saved to the sheet's "PO builds" tab.
+*/
+(function (root) {
+  'use strict';
+  var C;                 // context from app.js: S, API, E, esc, fmt, decision, toast, firstName
+  var B = null;          // the build being edited
+
+  function S() { return C.S; }
+  function catalogues() { return S().data.catalogue || {}; }
+  function cat() { return catalogues()[B.supplier]; }
+  function sup(id) { return S().suppliersById[id]; }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function niceDate(iso) { var p = iso.split('-'); return p[2] + '-' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+p[1] - 1] + '-' + p[0]; }
+  function round2(x) { return Math.round(x * 100) / 100; }
+
+  // ---------------- the numbers for one line
+  function lineFor(x) {
+    var r = x.productId ? S().byId[x.productId] : null;
+    var po = B.po[x.row] || 0;
+    var pieces = x.piecesPerUnit || 1, per = x.perCarton || 1;
+    var piAuto = po > 0 ? Math.ceil(po * pieces / per) * per : 0;
+    var pi = B.piEdited[x.row] ? (B.pi[x.row] || 0) : piAuto;
+    var cartons = pi / per;
+    return { x: x, r: r, po: po, pi: pi, piAuto: piAuto, cartons: cartons, cbm: cartons * (x.cbm || 0), amount: pi * (x.price || 0),
+      poPieces: po * pieces, fractional: po > 0 && Math.abs(po * pieces / per - Math.round(po * pieces / per)) > 1e-9 };
+  }
+  function lines() { return cat().rows.map(lineFor); }
+  function totals(ls) {
+    var t = { cartons: 0, cbm: 0, amount: 0, lines: 0 };
+    ls.forEach(function (l) { if (l.pi > 0) { t.cartons += l.cartons; t.cbm += l.cbm; t.amount += l.amount; t.lines++; } });
+    t.deposit = t.amount * 0.3;
+    return t;
+  }
+
+  // ---------------- starting a build
+  function start(supplier) {
+    var saved = (S().data.builds || []).filter(function (b) { return b.supplier === supplier && b.status !== 'sent'; })
+      .sort(function (a, b) { return String(a.savedOn) < String(b.savedOn) ? 1 : -1; })[0];
+    var s = sup(supplier), c = catalogues()[supplier];
+    B = { supplier: supplier, id: 'b' + Date.now().toString(36), po: {}, pi: {}, piEdited: {}, date: today(),
+      poNo: 'KD-PO-' + C.firstName(s).toUpperCase() + '-' + (s.nextOrderNo || ''), piNo: 'JC' + today().replace(/-/g, ''), savedAt: null, savedBy: null };
+    if (saved) {
+      B.id = saved.id; B.poNo = saved.poNo || B.poNo; B.piNo = saved.piNo || B.piNo; B.savedAt = saved.savedOn; B.savedBy = saved.savedBy;
+      (saved.lines || []).forEach(function (l) { B.po[l.row] = l.po || 0; if (l.piEdited) { B.pi[l.row] = l.pi; B.piEdited[l.row] = true; } });
+      return;
+    }
+    c.rows.forEach(function (x) {
+      if (!x.productId) return;
+      var d = C.decision(x.productId), r = S().byId[x.productId];
+      var q = d ? (d.action === 'approved' ? d.qty : 0) : (r && (r.status === 'runout' || r.status === 'order') ? r.qty : 0);
+      if (q > 0) B.po[x.row] = q;
+    });
+  }
+
+  // ---------------- drawing
+  function meterHTML(t) {
+    var c = cat().container || { cbm: 30, tolerance: 1 }, lo = c.cbm - c.tolerance, hi = c.cbm + c.tolerance;
+    var max = Math.max(hi * 1.25, t.cbm * 1.05), pct = function (v) { return Math.min(100, v / max * 100).toFixed(2); };
+    var state = t.cbm < lo ? 'under' : t.cbm > hi ? 'over' : 'ok';
+    var msg = state === 'ok' ? 'In range: the container is full enough.'
+      : state === 'under' ? 'Room for about ' + round2(lo - t.cbm) + ' to ' + round2(hi - t.cbm) + ' CBM more.'
+      : 'Over by ' + round2(t.cbm - hi) + ' CBM: cut something.';
+    return '<div class="bo-meter ' + state + '">' +
+      '<div class="bo-meter-top"><b>' + round2(t.cbm) + ' CBM</b><span>target ' + c.cbm + ' ± ' + c.tolerance + ' CBM · ' + C.fmt(t.cartons) + ' cartons · ' + t.lines + ' lines</span></div>' +
+      '<div class="bo-bar" role="img" aria-label="' + round2(t.cbm) + ' of ' + c.cbm + ' CBM"><span class="band" style="left:' + pct(lo) + '%;width:' + (pct(hi) - pct(lo)) + '%"></span>' +
+        '<span class="fill" style="width:' + pct(t.cbm) + '%"></span></div>' +
+      '<p class="bo-meter-msg">' + C.esc(msg) + '</p></div>';
+  }
+
+  function suggestHTML(ls, t) {
+    var c = cat().container || { cbm: 30, tolerance: 1 }, lo = c.cbm - c.tolerance, hi = c.cbm + c.tolerance;
+    var items = [];
+    if (t.cbm < lo) {
+      items = ls.filter(function (l) { return l.r && l.r.status !== 'nodata' && l.x.cbm; })
+        .sort(function (a, b) { return (a.r.firstOut || '9999') < (b.r.firstOut || '9999') ? -1 : (a.r.firstOut || '9999') > (b.r.firstOut || '9999') ? 1 : (a.r.coverTotal || 0) - (b.r.coverTotal || 0); })
+        .slice(0, 6).map(function (l) {
+          var add = (l.x.perCarton || 1) / (l.x.piecesPerUnit || 1);
+          var when = l.r.firstOut ? 'runs out about ' + C.E.fmtDate(l.r.firstOut) : 'covers ' + C.E.fmtMonths(l.r.coverTotal || 0);
+          return '<li><span><b>' + C.esc(l.x.productName) + '</b> ' + C.esc(when) + '. One carton = ' + C.fmt(add) + ' (' + l.x.cbm + ' CBM)</span>' +
+            '<button type="button" class="btn small" data-act="bo-carton" data-row="' + l.x.row + '" data-dir="1">Add 1 carton</button></li>';
+        });
+      return items.length ? '<div class="bo-suggest"><h3>Worth adding, soonest to run out first</h3><ul>' + items.join('') + '</ul></div>' : '';
+    }
+    if (t.cbm > hi) {
+      items = ls.filter(function (l) { return l.po > 0 && l.r; })
+        .sort(function (a, b) { return (b.r.coverTotal || 0) - (a.r.coverTotal || 0); })
+        .slice(0, 6).map(function (l) {
+          var cut = (l.x.perCarton || 1) / (l.x.piecesPerUnit || 1);
+          return '<li><span><b>' + C.esc(l.x.productName) + '</b> stock covers ' + C.esc(C.E.fmtMonths(l.r.coverTotal || 0)) + '. One carton = ' + C.fmt(cut) + ' (' + l.x.cbm + ' CBM)</span>' +
+            '<button type="button" class="btn small" data-act="bo-carton" data-row="' + l.x.row + '" data-dir="-1">Cut 1 carton</button></li>';
+        });
+      return items.length ? '<div class="bo-suggest"><h3>Can be cut, most stock left first</h3><ul>' + items.join('') + '</ul></div>' : '';
+    }
+    return '';
+  }
+
+  function rowHTML(l) {
+    var x = l.x, r = l.r, unit = x.piecesPerUnit > 1 ? ' pcs' : '';
+    var pill = r ? '<span class="pill st-' + r.status + '">' + C.esc({ runout: 'Will run out', order: 'Order now', ok: 'Enough stock', nodata: 'No sales data' }[r.status]) + '</span>' : '<span class="pill st-nodata">Not on the site</span>';
+    return '<tr data-row="' + x.row + '" class="' + (l.pi > 0 ? 'on' : '') + '">' +
+      '<td><b>' + C.esc(x.productName || x.item) + '</b><span class="bo-sub">' + C.esc(x.item) + (x.asinFixed ? ' · ASIN corrected' : '') + '</span>' + pill + '</td>' +
+      '<td class="r">' + (r ? C.fmt(r.qty) : '–') + '</td>' +
+      '<td class="r"><input class="qty-input" type="number" min="0" step="1" inputmode="numeric" data-bo="po" data-row="' + x.row + '" value="' + (l.po || '') + '" aria-label="PO quantity, ' + C.esc(x.productName || x.item) + '"></td>' +
+      '<td class="r"><input class="qty-input' + (B.piEdited[x.row] ? ' edited' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-bo="pi" data-row="' + x.row + '" value="' + (l.pi || '') + '" aria-label="PI quantity in ' + (unit ? 'pieces' : 'units') + '">' +
+        (unit ? '<span class="bo-sub">pieces (' + x.piecesPerUnit + ' per pack)</span>' : '') +
+        (l.fractional ? '<span class="bo-sub warn">PO isn\'t whole cartons</span>' : '') + '</td>' +
+      '<td class="r" data-out="cartons">' + (l.pi ? round2(l.cartons) : '') + '</td>' +
+      '<td class="r" data-out="cbm">' + (l.pi ? round2(l.cbm) : '') + '</td>' +
+      '<td class="r" data-out="amount">' + (l.pi ? '$' + C.fmt(l.amount) : '') + '</td></tr>';
+  }
+
+  function render() {
+    var $main = document.getElementById('main');
+    var withCat = Object.keys(catalogues()).filter(function (k) { return sup(k); });
+    if (!withCat.length) {
+      $main.innerHTML = '<section class="day"><h1>Build order</h1><p class="lede">No supplier has a PI catalogue yet. Run tools/make_catalogue.py with the supplier\'s PI file.</p></section>';
+      return;
+    }
+    if (!B || withCat.indexOf(B.supplier) < 0) start(withCat[0]);
+    var s = sup(B.supplier), ls = lines(), t = totals(ls);
+    var approved = S().results.filter(function (r) { var d = C.decision(r.id); return r.supplier.id === B.supplier && d && d.action === 'approved'; }).length;
+    var onPi = ls.filter(function (l) { return l.po > 0 && l.x.productId; }).map(function (l) { return l.x.productId; });
+    var missing = S().results.filter(function (r) { var d = C.decision(r.id); return r.supplier.id === B.supplier && d && d.action === 'approved' && d.qty > 0 && onPi.indexOf(r.id) < 0; });
+    $main.innerHTML =
+      '<section class="day"><h1>Build order</h1>' +
+        '<p class="lede">Turn the approved quantities into ' + C.esc(C.firstName(s)) + '\'s PO and a suggested PI. PO quantities are in our packs; ' +
+        'PI quantities are in the PI\'s units, rounded up to full cartons. Both downloads are ' + C.esc(C.firstName(s)) + '\'s own file, filled in.</p></section>' +
+      '<section class="panel bo-head">' +
+        '<div class="bo-fields">' +
+          '<label class="field">Supplier<select data-bo="supplier">' + withCat.map(function (k) { return '<option value="' + k + '"' + (k === B.supplier ? ' selected' : '') + '>' + C.esc(sup(k).name) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field">PO number<input type="text" data-bo="poNo" value="' + C.esc(B.poNo) + '"></label>' +
+          '<label class="field">PI number (suggested)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '"></label>' +
+          '<label class="field">Date<input type="date" data-bo="date" value="' + B.date + '"></label>' +
+        '</div>' +
+        '<p class="note-line">' + (approved ? approved + ' lines approved for ' + C.esc(C.firstName(s)) + ' on Today\'s order list. ' : 'Nothing approved for ' + C.esc(C.firstName(s)) + ' yet, so PO quantities start from the suggestions. ') +
+          (B.savedAt ? 'Draft saved ' + C.esc(String(B.savedAt)) + (B.savedBy ? ' by ' + C.esc(B.savedBy) : '') + '.' : 'Not saved yet.') + '</p>' +
+        (missing.length ? '<p class="note-line warn">Approved but not on ' + C.esc(C.firstName(s)) + '\'s PI (needs carton size, CBM and price in the Supplier catalogue): ' + missing.map(function (r) { return C.esc(r.product.name); }).join(', ') + '.</p>' : '') +
+        '<div id="bo-meter">' + meterHTML(t) + '</div><div id="bo-suggest">' + suggestHTML(ls, t) + '</div>' +
+        '<div class="bo-actions">' +
+          '<button type="button" class="btn primary" data-act="bo-save">Save draft</button>' +
+          '<button type="button" class="btn" data-act="bo-download" data-kind="po">Download PO (.xlsx)</button>' +
+          '<button type="button" class="btn" data-act="bo-download" data-kind="pi">Download suggested PI (.xlsx)</button>' +
+          '<button type="button" class="btn quiet" data-act="bo-reset">Start again from today\'s list</button>' +
+        '</div><p class="error" id="bo-err" role="alert"></p>' +
+      '</section>' +
+      '<section class="panel"><div class="table-wrap"><table class="table bo-table"><thead><tr><th>Product</th><th class="r">Suggested</th><th class="r">PO qty</th>' +
+        '<th class="r">PI qty</th><th class="r">Cartons</th><th class="r">CBM</th><th class="r">Amount</th></tr></thead><tbody>' +
+        ls.map(rowHTML).join('') + '</tbody><tfoot><tr><th>Total</th><td></td><td></td><td></td>' +
+        '<td class="r" id="bo-t-cartons">' + round2(t.cartons) + '</td><td class="r" id="bo-t-cbm">' + round2(t.cbm) + '</td><td class="r" id="bo-t-amount">$' + C.fmt(t.amount) +
+        '<span class="bo-sub" id="bo-t-deposit">30% deposit $' + C.fmt(t.deposit) + '</span></td></tr></tfoot></table></div></section>';
+  }
+
+  // update numbers in place, so typing isn't interrupted
+  function refresh() {
+    var ls = lines(), t = totals(ls);
+    ls.forEach(function (l) {
+      var tr = document.querySelector('.bo-table tr[data-row="' + l.x.row + '"]'); if (!tr) return;
+      tr.classList.toggle('on', l.pi > 0);
+      var piIn = tr.querySelector('[data-bo="pi"]');
+      if (piIn && document.activeElement !== piIn) piIn.value = l.pi || '';
+      tr.querySelector('[data-out="cartons"]').textContent = l.pi ? round2(l.cartons) : '';
+      tr.querySelector('[data-out="cbm"]').textContent = l.pi ? round2(l.cbm) : '';
+      tr.querySelector('[data-out="amount"]').textContent = l.pi ? '$' + C.fmt(l.amount) : '';
+    });
+    document.getElementById('bo-t-cartons').textContent = round2(t.cartons);
+    document.getElementById('bo-t-cbm').textContent = round2(t.cbm);
+    document.getElementById('bo-t-amount').firstChild.textContent = '$' + C.fmt(t.amount);
+    document.getElementById('bo-t-deposit').textContent = '30% deposit $' + C.fmt(t.deposit);
+    document.getElementById('bo-meter').innerHTML = meterHTML(t);
+    document.getElementById('bo-suggest').innerHTML = suggestHTML(ls, t);
+  }
+
+  function savedLines() {
+    return lines().filter(function (l) { return l.po > 0 || l.pi > 0; }).map(function (l) {
+      return { row: l.x.row, asin: l.x.asin, productId: l.x.productId, name: l.x.productName || l.x.item, suggested: l.r ? l.r.qty : null,
+        po: l.po, poPieces: l.poPieces, pi: l.pi, piEdited: !!B.piEdited[l.x.row], cartons: round2(l.cartons), cbm: round2(l.cbm), amount: round2(l.amount) };
+    });
+  }
+
+  async function save() {
+    var t = totals(lines()), err = document.getElementById('bo-err');
+    err.textContent = '';
+    try {
+      await C.API.saveBuild({ buildId: B.id, supplier: B.supplier, poNo: B.poNo, piNo: B.piNo, status: 'draft', lines: savedLines(),
+        totals: { cartons: round2(t.cartons), cbm: round2(t.cbm), amount: round2(t.amount), date: B.date } });
+      B.savedAt = new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); B.savedBy = S().signedIn || null;
+      C.toast(C.API.writes ? 'Draft saved to the sheet (PO builds tab)' : 'Draft saved in this browser');
+      render();
+    } catch (e) { err.textContent = 'Not saved: ' + e.message; }
+  }
+
+  function loadScript(src) {
+    return new Promise(function (ok, bad) {
+      if (root.JSZip) return ok();
+      var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { bad(new Error('Could not load ' + src)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  async function download(kind) {
+    var c = cat(), err = document.getElementById('bo-err'), btn = document.querySelector('[data-act="bo-download"][data-kind="' + kind + '"]');
+    err.textContent = '';
+    var ls = lines().filter(function (l) { return kind === 'po' ? l.po > 0 : l.pi > 0; });
+    if (!ls.length) { err.textContent = 'There are no quantities to put on the ' + (kind === 'po' ? 'PO' : 'PI') + ' yet.'; return; }
+    btn.disabled = true; var label = btn.textContent; btn.textContent = 'Making the file…';
+    try {
+      await loadScript('vendor/jszip.min.js');
+      var res = await fetch(c.template, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Could not load the template (' + res.status + ')');
+      var values = {}, formulas = {};
+      c.rows.forEach(function (x) {
+        var l = lineFor(x);
+        values[c.cells.qty + x.row] = kind === 'po' ? (l.poPieces || null) : (l.pi || null);
+        if (x.asinFixed) values[c.cells.asin + x.row] = x.asin;
+      });
+      values[c.cells.number] = kind === 'po' ? B.poNo : B.piNo;
+      values[c.cells.date] = niceDate(B.date);
+      if (kind === 'po') { values[c.cells.title] = 'PURCHASE ORDER'; values[c.cells.numberLabel] = 'PO No:'; }
+      formulas[c.cells.qty + c.totalsRow] = 'SUM(' + c.cells.qty + c.firstRow + ':' + c.cells.qty + c.lastRow + ')';   // the template's total missed the last row
+      var blob = await root.XlsxFill.fill(await res.arrayBuffer(), { values: values, formulas: formulas });
+      var name = C.firstName(sup(B.supplier)) + ' ' + (kind === 'po' ? 'PO ' + B.poNo : 'suggested PI ' + B.piNo) + ' ' + B.date + '.xlsx';
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]+/g, '-');
+      document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      C.toast((kind === 'po' ? 'PO' : 'Suggested PI') + ' downloaded: ' + ls.length + ' lines');
+    } catch (e) { err.textContent = 'Could not make the file: ' + e.message; }
+    finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  function init(ctx) {
+    C = ctx;
+    document.addEventListener('input', function (ev) {
+      var el = ev.target, k = el.dataset && el.dataset.bo;
+      if (!k || !B) return;
+      if (k === 'po' || k === 'pi') {
+        var row = +el.dataset.row, v = Math.max(0, Math.round(+el.value || 0));
+        if (k === 'po') { B.po[row] = v; }
+        else { B.pi[row] = v; B.piEdited[row] = el.value !== ''; el.classList.toggle('edited', el.value !== ''); }
+        refresh();
+      } else if (k === 'poNo' || k === 'piNo' || k === 'date') B[k] = el.value;
+    });
+    document.addEventListener('change', function (ev) {
+      if (ev.target.dataset && ev.target.dataset.bo === 'supplier') { start(ev.target.value); render(); }
+    });
+    document.addEventListener('click', function (ev) {
+      var el = ev.target.closest && ev.target.closest('[data-act^="bo-"]');
+      if (!el || !B) return;
+      var act = el.dataset.act;
+      if (act === 'bo-save') save();
+      if (act === 'bo-download') download(el.dataset.kind);
+      if (act === 'bo-reset') { (S().data.builds || []).forEach(function (b) { if (b.id === B.id) b.status = 'replaced'; }); var s0 = B.supplier; B = null; start(s0); B.id = 'b' + Date.now().toString(36); render(); }
+      if (act === 'bo-carton') {
+        var x = cat().rows.filter(function (r) { return r.row === +el.dataset.row; })[0];
+        var step = (x.perCarton || 1) / (x.piecesPerUnit || 1);
+        B.po[x.row] = Math.max(0, (B.po[x.row] || 0) + (+el.dataset.dir) * step);
+        delete B.piEdited[x.row];
+        render();
+      }
+    });
+  }
+
+  root.BuildOrder = { init: init, render: render, _state: function () { return B; } };
+})(window);

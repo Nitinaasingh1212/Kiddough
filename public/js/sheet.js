@@ -139,7 +139,8 @@
       data.mails = feed.mails.map(function (m) {
         return { id: m.id, category: m.category, from: m.from, subject: m.subject, received: m.received, snippet: m.snippet,
           attachments: m.attachments || [], ref: m.ref || { type: null, value: null, link: null }, found: m.found || [],
-          proposals: m.proposals || [], status: m.status, why: m.why, returnStatus: m.returnStatus || '', auto: m.auto || [] };
+          proposals: m.proposals || [], status: m.status, why: m.why, returnStatus: m.returnStatus || '', auto: m.auto || [],
+          replyTo: m.replyTo || '' };
       });
       data.mailState = {};
       feed.mails.forEach(function (m) {
@@ -151,6 +152,20 @@
       data.mailsFromSheet = true;
       data.mailsSyncedAt = feed.mailsSyncedAt || null;
     }
+
+    // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row
+    data.catalogue = JSON.parse(JSON.stringify(root.SUPPLIER_CATALOGUE || {}));
+    (feed.catalogue || []).forEach(function (r) {
+      var c = data.catalogue[r.supplier];
+      if (!c) return;
+      var x = c.rows.filter(function (y) { return y.row === Number(r.row); })[0];
+      if (!x) { x = { row: Number(r.row) }; c.rows.push(x); }
+      ['no', 'item', 'desc', 'asin', 'productId', 'cartonSize'].forEach(function (k) { if (r[k] !== '' && r[k] != null) x[k] = String(r[k]); });
+      ['perCarton', 'piecesPerUnit', 'cbm', 'nw', 'gw', 'price'].forEach(function (k) { if (r[k] !== '' && r[k] != null && isFinite(Number(r[k]))) x[k] = Number(r[k]); });
+      if (x.productId) { var p = data.products.filter(function (q) { return q.id === x.productId; })[0]; if (p) x.productName = p.name; }
+    });
+    if (Array.isArray(feed.builds)) data.builds = feed.builds;
+    if (Array.isArray(feed.replies)) data.replies = feed.replies;
 
     var readDate = isoDate(report.readAt);
     data.sources = [
@@ -187,7 +202,7 @@
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
     // signature of what the website uses (readAt changes on every read)
     feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || [],
-      feed.mails || [], feed.mailsSyncedAt || '']);
+      feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || []]);
     return feed;
   }
 

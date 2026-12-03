@@ -79,6 +79,7 @@
     prepare();
     recompute();
     renderChrome();
+    if (window.BuildOrder) window.BuildOrder.init({ S: S, API: API, E: E, esc: esc, fmt: fmt, decision: decision, toast: toast, firstName: firstName });
     window.addEventListener('hashchange', route);
     route();
     if (API.mode === 'sheet') {
@@ -189,7 +190,7 @@
 
   function route() {
     var v = (location.hash.replace(/^#\/?/, '') || 'reorder').split('?')[0];
-    if (['reorder', 'orders', 'mail', 'settings'].indexOf(v) < 0) v = 'reorder';
+    if (['reorder', 'orders', 'mail', 'build', 'settings'].indexOf(v) < 0) v = 'reorder';
     S.view = v;
     document.querySelectorAll('.tabs a').forEach(function (a) {
       if (a.dataset.view === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -199,7 +200,8 @@
   }
 
   function render() {
-    ({ reorder: renderReorder, orders: renderOrders, mail: renderMail, settings: renderSettings })[S.view]();
+    ({ reorder: renderReorder, orders: renderOrders, mail: renderMail, settings: renderSettings,
+       build: function () { window.BuildOrder.render(); } })[S.view]();
     updateCounts();
   }
 
@@ -362,6 +364,7 @@
           '<button type="button" class="btn" data-act="approve-all" data-sup="' + sup.id + '">Approve all</button>' +
           '<button type="button" class="btn primary" data-act="draft" data-sup="' + sup.id + '"' + (t.approved ? '' : ' disabled') + '>' +
             'Create order draft' + (t.approved ? ' (' + t.approved + ')' : '') + '</button>' +
+          (S.data.catalogue && S.data.catalogue[sup.id] ? '<a class="btn" href="#/build" title="PO and suggested PI in ' + esc(firstName(sup)) + '\'s own file">Build order</a>' : '') +
         '</div>' +
       '</header>' +
       '<div class="cols" aria-hidden="true"><span>Product</span><span class="r">Sale a month</span><span class="r">In stock</span>' +
@@ -717,6 +720,9 @@
   function productById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0]; }
   function returnById(id) { return (S.data.returns || []).filter(function (x) { return x.id === id; })[0]; }
   function mstate(m) { return S.data.mailState[m.id] || {}; }
+  // which of the views a mail is in: needs you, updated by mail (and nothing left to do), or filed / handled
+  function mailBucket(m) { return !mailDone(m) ? 'todo' : (m.auto && m.auto.length ? 'auto' : 'done'); }
+
   // handled: marked so, or every proposal decided (or applied from the mail, or already true), or filed with nothing to do
   function mailDone(m) {
     var st = mstate(m);
@@ -746,15 +752,33 @@
   }
 
   function renderMail() {
+    // keep a reply being typed when the screen redraws (the sheet is read again every two minutes)
+    var typed = S.replyOpen && document.getElementById('reply-body')
+      ? ['reply-to', 'reply-cc', 'reply-subject', 'reply-body'].map(function (k) { return document.getElementById(k).value; }) : null;
+    renderMailInner();
+    if (typed && document.getElementById('reply-body')) ['reply-to', 'reply-cc', 'reply-subject', 'reply-body'].forEach(function (k, i) { document.getElementById(k).value = typed[i]; });
+  }
+
+  function renderMailInner() {
     var cats = S.data.mailCategories || [];
     var cat = S.mailCat || 'all', q = (S.mailSearch || '').trim().toLowerCase();
     var view = S.mailShow || (S.data.mailsFromSheet ? 'todo' : 'all');
+    var from = S.mailFrom || '', within = S.mailWhen || '';
+    var since = within ? new Date(Date.now() - (+within) * 86400000) : null;
+    if (since && within === '1') since.setHours(0, 0, 0, 0);
     var inCat = S.data.mails.filter(function (m) {
       if (cat !== 'all' && m.category !== cat) return false;
+      if (from && m.from !== from) return false;
+      if (since && new Date(m.received) < since) return false;
       if (!q) return true;
       return (m.subject + ' ' + m.from + ' ' + (m.ref.value || '') + ' ' + m.snippet + ' ' + (m.returnStatus || '')).toLowerCase().indexOf(q) >= 0;
     });
-    var shown = view === 'todo' ? inCat.filter(function (m) { return !mailDone(m); }) : inCat;
+    var count = { todo: 0, auto: 0, done: 0 };
+    inCat.forEach(function (m) { count[mailBucket(m)]++; });
+    var shown = view === 'all' ? inCat : inCat.filter(function (m) { return mailBucket(m) === view; });
+    var senders = {};
+    S.data.mails.forEach(function (m) { senders[m.from] = (senders[m.from] || 0) + 1; });
+    var senderList = Object.keys(senders).sort(function (a, b) { return senders[b] - senders[a]; }).slice(0, 25);
     var groups = {}, keys = [];
     shown.forEach(function (m) { var k = groupKey(m); if (!groups[k]) { groups[k] = []; keys.push(k); } groups[k].push(m); });
     keys.forEach(function (k) { groups[k].sort(function (a, b) { return a.received < b.received ? 1 : -1; }); });
@@ -770,7 +794,10 @@
     }
     var undone = function (c) { return S.data.mails.filter(function (m) { return (c === 'all' || m.category === c) && !mailDone(m); }).length; };
     var MAX_GROUPS = 250, more = keys.length - MAX_GROUPS;
-    var nTodo = inCat.filter(function (m) { return !mailDone(m); }).length;
+    var VIEWS = [['todo', 'Needs you', count.todo], ['auto', 'Updated by mail', count.auto], ['done', 'Filed / handled', count.done], ['all', 'All', inCat.length]];
+    var EMPTY = { todo: ['Nothing needs you here', 'Every mail of this kind is handled, filed, or applied by itself.'],
+      auto: ['No automatic updates here', 'When a forwarder\'s mail proves a booking, sailing, arrival or a document, the order is updated by itself and the mail shows here.'],
+      done: ['Nothing filed yet', 'Mails you mark handled, and notices that need nothing, show here.'], all: ['No mail here', 'Mails of this type will show up here as they arrive.'] };
 
     $main.innerHTML =
       '<section class="day"><h1>Mails</h1><p class="lede">Each mail is filed under the order, invoice, AWB or Amazon order number it mentions. ' +
@@ -789,14 +816,19 @@
         '</nav>' +
         '<div class="mail-list">' +
           '<label class="field"><span class="sr-only">Search mail</span><input type="search" id="mail-search" placeholder="Search by number, sender or word" value="' + esc(S.mailSearch || '') + '"></label>' +
-          '<div class="mail-show" role="group" aria-label="Show">' +
-            '<button type="button" class="chip" data-act="mail-show" data-show="todo" aria-pressed="' + (view === 'todo') + '">To handle <span class="n">' + nTodo + '</span></button>' +
-            '<button type="button" class="chip" data-act="mail-show" data-show="all" aria-pressed="' + (view === 'all') + '">All <span class="n">' + inCat.length + '</span></button>' +
+          '<div class="mail-show" role="group" aria-label="Show">' + VIEWS.map(function (v) {
+            return '<button type="button" class="chip" data-act="mail-show" data-show="' + v[0] + '" aria-pressed="' + (view === v[0]) + '">' + v[1] + ' <span class="n">' + v[2] + '</span></button>';
+          }).join('') + '</div>' +
+          '<div class="mail-filters">' +
+            '<label class="field">From<select data-mailfilter="from"><option value="">Anyone</option>' + senderList.map(function (s) {
+              return '<option value="' + esc(s) + '"' + (s === from ? ' selected' : '') + '>' + esc(s) + ' (' + senders[s] + ')</option>'; }).join('') + '</select></label>' +
+            '<label class="field">When<select data-mailfilter="when">' + [['', 'Any time'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(function (w) {
+              return '<option value="' + w[0] + '"' + (w[0] === within ? ' selected' : '') + '>' + w[1] + '</option>'; }).join('') + '</select></label>' +
+            (from || within || q || cat !== 'all' ? '<button type="button" class="btn quiet small" data-act="mail-clear">Clear filters</button>' : '') +
           '</div>' +
           (keys.length ? keys.slice(0, MAX_GROUPS).map(function (k) { return mailGroupHTML(groups[k]); }).join('') +
               (more > 0 ? '<p class="note-line">Showing the first ' + MAX_GROUPS + ' of ' + keys.length + ' numbers. Search, or pick a type on the left, to narrow it down.</p>' : '')
-            : '<div class="empty"><h2>' + (view === 'todo' && inCat.length ? 'Nothing left to handle here' : 'No mail here') + '</h2><p>' +
-              (view === 'todo' && inCat.length ? 'Choose All to see the ' + inCat.length + ' mails already handled or filed.' : 'Mails of this type will show up here as they arrive.') + '</p></div>') +
+            : '<div class="empty"><h2>' + EMPTY[view][0] + '</h2><p>' + EMPTY[view][1] + '</p></div>') +
         '</div>' +
         '<aside class="mail-panel" aria-label="Selected mail">' + (S.mailSel ? mailPanelHTML(mailById(S.mailSel)) : '') + '</aside>' +
       '</div>';
@@ -916,19 +948,79 @@
     var words = m.found.concat(m.ref.value ? [m.ref.value] : []);
     var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
     var props = m.proposals.map(function (p, i) { return propHTML(m, p, i, o); }).join('');
-    return '<section class="card mail-read">' +
+    return todoHTML(m, o) +
+      '<section class="card mail-read">' +
         '<p class="mail-meta">' + esc(m.from) + ', ' + esc(when(m.received)) + '. ' + esc(catName(m.category)) + '</p>' +
         '<h2>' + highlight(m.subject, words) + '</h2><p>' + highlight(m.snippet, words) + '</p>' +
         (m.attachments.length ? '<div class="attach">' + m.attachments.map(function (a) { return '<span>' + esc(a) + '</span>'; }).join('') + '</div>' : '') +
         (m.ref.value ? '<p class="note-line">Filed under ' + esc(REF_KIND[m.ref.type] || m.ref.type) + ' <b>' + esc(m.ref.value) + '</b>, found in the ' + (m.subject.indexOf(m.ref.value) >= 0 ? 'subject' : 'mail') + '.</p>' : '') +
         (m.returnStatus ? '<p class="note-line">Courier / Amazon status: <b>' + esc(m.returnStatus) + '</b></p>' : '') +
         (m.status === 'needs_review' && m.why ? '<p class="note-line">Needs a look: ' + esc(m.why) + '</p>' : '') +
+        replyHTML(m) +
       '</section>' +
       (props ? '<section class="card"><h3>Found in this mail</h3>' + props +
         (!mailDone(m) ? '<div class="prop-act"><button type="button" class="btn quiet small" data-act="mail-done" data-id="' + m.id + '">Mark mail as handled</button></div>' : '') +
         '</section>'
         : (!mailDone(m) ? '<section class="card"><div class="prop-act"><button type="button" class="btn quiet small" data-act="mail-done" data-id="' + m.id + '">Mark mail as handled</button></div></section>' : '')) +
       linkedHTML(m);
+  }
+
+  // one plain sentence on top of every mail: what, if anything, she needs to do
+  function todoHTML(m, o) {
+    var st = mstate(m), pending = m.proposals.filter(function (p, i) { return !(st.props && st.props[i]) && !(p.kind === 'stage' && o && o.stage >= p.stage); }).length;
+    var autoN = (m.auto || []).length, cls = 'todo-line', text;
+    if (st.done && !pending) { cls += ' ok'; text = 'Handled. Nothing more to do.'; }
+    else if (pending) text = 'Check the ' + (pending === 1 ? 'suggestion' : pending + ' suggestions') + ' below: Accept what is right, Reject the rest.' + (autoN ? ' ' + autoN + ' already applied from this mail.' : '');
+    else if (autoN) { cls += ' ok'; text = 'Nothing to do: ' + (o ? orderLabel(o) : 'the order') + ' was updated from this mail by itself.'; }
+    else if (m.ref && m.ref.type === 'newOrder' && !m.proposals.length) text = 'This PI number is not in order tracking. Link the mail to its order below, or mark it handled.';
+    else if (!m.ref || !m.ref.value) text = 'No order or number found. Link it to an order below, reply, or mark it handled if it needs nothing.';
+    else { cls += ' ok'; text = 'Nothing to do: filed under ' + (REF_KIND[m.ref.type] || m.ref.type) + ' ' + m.ref.value + (m.returnStatus ? ' (' + m.returnStatus + ')' : '') + '.'; }
+    return '<p class="' + cls + '">' + esc(text) + '</p>';
+  }
+
+  // replies: typed here, saved as a Gmail draft in the ops mailbox by the mail pipeline; she sends from Gmail
+  function repliesOf(m) { return (S.data.replies || []).filter(function (r) { return r.mailId === m.id; }); }
+  function replyHTML(m) {
+    var can = API.writes && S.data.mailsFromSheet;
+    var hist = repliesOf(m).map(function (r) {
+      var s = String(r.status), cls = s === 'draft saved' ? 'approved' : s === 'failed' ? 'bad' : '';
+      var what = s === 'draft saved' ? 'Draft saved in Gmail' + (r.doneOn ? ' at ' + String(r.doneOn).slice(11, 16) : '') + '. Open Gmail → Drafts to check and send it.'
+        : s === 'failed' ? 'Could not save the draft: ' + r.note : 'Waiting to be saved as a Gmail draft (within a minute while the mail sync runs).';
+      return '<li><span class="done-note ' + cls + '">' + esc(what) + '</span> <span class="prop-why">Reply to ' + esc(r.to) + ' by ' + esc(r.by) + '</span></li>';
+    }).join('');
+    var open = S.replyOpen === m.id;
+    var head = '<div class="reply-head">' + (hist ? '<ul class="reply-hist">' + hist + '</ul>' : '') +
+      (can && !open ? '<button type="button" class="btn small" data-act="reply-open" data-id="' + m.id + '">Reply</button>' : '') +
+      (!can ? '<span class="prop-why">Replies work on the live site, with the mail sync running.</span>' : '') + '</div>';
+    if (!open) return head;
+    var to = m.replyTo || '', subj = /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject;
+    var greet = S.suppliersById && Object.keys(S.suppliersById).map(function (k) { return S.suppliersById[k]; })
+      .filter(function (s) { return s.name === m.from; })[0];
+    var body = 'Dear ' + (greet ? firstName(greet) : (m.from || '').split(/[\s<@]/)[0] || 'Sir/Madam') + ',\n\n\n\nRegards,\nKidDough team';
+    return head + '<div class="reply-box">' +
+      '<label class="field">To<input type="email" id="reply-to" value="' + esc(to) + '"></label>' +
+      '<label class="field">Cc<input type="text" id="reply-cc" placeholder="optional"></label>' +
+      '<label class="field">Subject<input type="text" id="reply-subject" value="' + esc(subj) + '"></label>' +
+      '<label class="field">Message<textarea id="reply-body" rows="8">' + esc(body) + '</textarea></label>' +
+      '<p class="prop-why">This is saved as a draft in the ops mailbox (Gmail → Drafts), in the same thread as this mail. Nothing is sent until someone presses Send in Gmail.</p>' +
+      '<p class="error" id="reply-err" role="alert"></p>' +
+      '<div class="prop-act"><button type="button" class="btn primary small" data-act="reply-send" data-id="' + m.id + '">Save as Gmail draft</button>' +
+      '<button type="button" class="btn small" data-act="reply-cancel">Cancel</button></div></div>';
+  }
+
+  async function sendReply(id) {
+    var m = mailById(id), err = document.getElementById('reply-err');
+    var r = { mailId: id, to: document.getElementById('reply-to').value.trim(), cc: document.getElementById('reply-cc').value.trim(),
+      subject: document.getElementById('reply-subject').value.trim(), body: document.getElementById('reply-body').value };
+    if (!/^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/.test(r.to)) { err.textContent = 'Enter the address to reply to.'; return; }
+    if (!r.body.trim()) { err.textContent = 'Write the message first.'; return; }
+    try {
+      var out = await API.queueReply(r);
+      S.data.replies = (S.data.replies || []).concat([{ id: out.replyId, mailId: id, to: r.to, subject: r.subject, by: S.signedIn || 'you', status: 'queued' }]);
+      S.replyOpen = null;
+      renderMail();
+      toast('Reply queued. It appears in Gmail Drafts within a minute; open Gmail to send it.');
+    } catch (e) { err.textContent = 'Not saved: ' + e.message; }
   }
 
   function highlight(text, words) {
@@ -1171,6 +1263,10 @@
       case 'confirm-arrival': confirmArrival(id); break;
       case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMail(); break;
       case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMail(); break;
+      case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailCat = 'all'; S.mailSel = null; renderMail(); break;
+      case 'reply-open': S.replyOpen = id; renderMail(); var rb = document.getElementById('reply-body'); if (rb) { rb.focus(); rb.setSelectionRange(rb.value.indexOf('\n\n') + 2, rb.value.indexOf('\n\n') + 2); } break;
+      case 'reply-cancel': S.replyOpen = null; renderMail(); break;
+      case 'reply-send': sendReply(id); break;
       case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
       case 'prop-accept': acceptProp(id, parseInt(el.dataset.i, 10)); break;
       case 'prop-reject': rejectProp(id, parseInt(el.dataset.i, 10)); break;
@@ -1194,6 +1290,10 @@
       scheduleRender();
     }
     if (t.dataset && t.dataset.upload && t.files && t.files[0]) upload(t.dataset.upload, t.files[0]);
+    if (t.dataset && t.dataset.mailfilter) {
+      if (t.dataset.mailfilter === 'from') S.mailFrom = t.value; else S.mailWhen = t.value;
+      S.mailSel = null; renderMail();
+    }
   });
 
   document.addEventListener('input', function (ev) {

@@ -14,8 +14,14 @@ It reads the Google Sheet the on-ground team keeps, and writes the desk's order 
 | `public/js/engine.js` | The reorder calculation. Runs in the browser and in Node, so a server can send the daily email with the same numbers. |
 | `public/js/api.js` | The only place that talks to a server: sample data, the sheet through the Worker, or a future API. |
 | `public/js/sheet.js` | Turns the rows from the Google Sheet into stock, sales and open orders. |
-| `public/js/app.js` | The four screens and their buttons. |
+| `public/js/app.js` | The screens and their buttons. |
+| `public/js/build.js` | The Build order screen: PO and suggested PI from the approved quantities. |
+| `public/js/catalogue.js` | Each supplier's PI lines (carton size, CBM, price, pieces per pack), made by `tools/make_catalogue.py`. |
+| `public/js/xlsxfill.js` | Fills the supplier's own .xlsx in the browser without changing anything else in it. Uses `public/vendor/jszip.min.js`. |
+| `public/templates/jenny-pi.xlsx` | Jenny's PI file, used for both the PO and the suggested PI. |
 | `public/js/data.js` | Products, suppliers, rules, order stages and sample mails, built from her inventory sheet on 1 Dec 2026. |
+| `mail-pipeline/` | Reads the ops mailbox (read-only), sorts the mails, updates orders from them, and turns replies into Gmail drafts. See its README. |
+| `tools/` | `make_catalogue.py` (PI file → catalogue), `import_catalogue.py` (catalogue → the sheet's Supplier catalogue tab). |
 | `worker/index.js` | The Cloudflare Worker: serves `public/`, reads and writes the sheet, keeps the sheet's token secret, and checks who is signed in. |
 | `wrangler.jsonc` | Cloudflare's settings for the Worker. Cloudflare reads it on every push to `main`. |
 | `apps-script/Code.gs` | The script inside the Google Sheet: hands the numbers to the Worker and makes the changes it is sent. |
@@ -47,7 +53,10 @@ To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` ne
    - Right: the selected mail, what was found in it, and the record it links to.
 
    Each finding is a proposal she accepts or rejects: a new stage, an arrival date, a tracking note, a document received, PI quantities, a new order, or an RTO status. It is tagged "Found by rule" or "Read by AI". Accepting one updates the linked order, and the order list recalculates at once.
-4. **Products and rules** (`#/settings`): supplier lead times and targets, per-product overrides, temporary demand changes, and file uploads.
+
+   With the mail pipeline running, these are the real ops mailbox. Four views: **Needs you** (suggestions to accept, mails to link), **Updated by mail** (an order moved on by itself from a forwarder's mail), **Filed / handled**, and **All**; plus filters by sender and by date. Every mail starts with one line saying what, if anything, to do. **Reply** saves a reply as a Gmail draft in the same thread; she sends it from Gmail.
+4. **Build order** (`#/build`): one row per line of the supplier's PI. PO qty starts from what was approved on Today's order list (in our packs); PI qty is in the PI's units (pieces for bulk items), rounded up to full cartons, and can be changed. A meter compares total CBM with the container target (Jenny: 30 ± 1) and lists what to add (soonest to run out first) or cut (most stock left first). **Download PO** and **Download suggested PI** fill Jenny's own file: her pictures, formulas, totals and stamp stay; the quantity, number, date and two corrected ASINs are filled in, and the total now includes the last row. **Save draft** keeps it in the sheet's PO builds tab, so PO, suggested PI and the confirmed PI can be compared.
+5. **Products and rules** (`#/settings`): supplier lead times and targets, per-product overrides, temporary demand changes, and file uploads.
 
 ## The calculation (js/engine.js)
 
