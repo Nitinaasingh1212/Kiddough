@@ -13,7 +13,8 @@
  *     Desk orders            one row per open order the website manages: stage, expected date, next step
  *     Desk orders archive    orders that arrived in Lucknow (or were closed), with who and when
  *     order tracking archive the matching rows moved out of "order tracking", unchanged
- *     Desk log               every change the website made
+ *     Desk log               every change the website (or the mail pipeline, as "mail") made
+ *     Desk mails             the ops mailbox's mails, sorted by mail-pipeline/sync.py, with what the desk did with each
  *
  * Set up (once):
  *   1. In the Google Sheet: Extensions → Apps Script. Replace everything in Code.gs with this file.
@@ -39,7 +40,8 @@ const TABS = {
   deskOrders: 'Desk orders',
   deskArchive: 'Desk orders archive',
   trackingArchive: 'order tracking archive',
-  log: 'Desk log'
+  log: 'Desk log',
+  mails: 'Desk mails'                        // written by the mail pipeline (mail-pipeline/sync.py), read by the Mails screen
 };
 
 // Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
@@ -51,6 +53,10 @@ const DESK_HEAD = ['Order id', 'Supplier', 'Order no', 'Ref', 'Order column', 'S
   'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by'];
 const ARCHIVE_HEAD = DESK_HEAD.concat(['Archived on', 'Archived by', 'Why', 'Received']);
 const LOG_HEAD = ['When', 'Who', 'Change', 'Tab', 'Row', 'Column', 'Old', 'New'];
+// One row per mail. Columns A to N come from the mail pipeline; O to Q are the desk's (handled, accepted, linked).
+const MAIL_HEAD = ['Mail id', 'Received', 'Category', 'From', 'Subject', 'Snippet', 'Attachments', 'Ref', 'Found',
+  'Proposals', 'Status', 'Why', 'Courier status', 'Applied from mail', 'Desk state', 'Desk updated on', 'Desk updated by'];
+const MAIL_DESK_COL = 15;   // O: Desk state
 
 // =====================================================================================
 // Reading
@@ -96,7 +102,9 @@ function doGet(e) {
       amazon: amazon,
       openSale: openSale,
       deskOrders: readDeskOrders(ss, tz),
-      archived: readArchivedIds(ss)
+      archived: readArchivedIds(ss),
+      mails: readMails(ss),
+      mailsSyncedAt: PropertiesService.getScriptProperties().getProperty('MAILS_SYNCED_AT') || null
     });
   } catch (err) {
     return reply({ ok: false, error: String(err && err.message || err) });
@@ -114,6 +122,23 @@ function readDeskOrders(ss, tz) {
         slot: slotIndex(r[4]), stage: String(r[5]), eta: dateText(r[6], tz), pending: String(r[7]),
         docs: parseJson(r[8], null), log: parseJson(r[9], null),
         updatedOn: dateText(r[10], tz, true), updatedBy: String(r[11])
+      };
+    });
+}
+
+// null when the tab doesn't exist yet, so the website keeps its sample mails until the first sync
+function readMails(ss) {
+  const sh = ss.getSheetByName(TABS.mails);
+  if (!sh) return null;
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, MAIL_HEAD.length).getValues()
+    .filter(function (r) { return String(r[0]).trim(); })
+    .map(function (r) {
+      return {
+        id: String(r[0]).trim(), received: String(r[1]), category: String(r[2]), from: String(r[3]), subject: String(r[4]),
+        snippet: String(r[5]), attachments: parseJson(r[6], []), ref: parseJson(r[7], { type: null, value: null, link: null }),
+        found: parseJson(r[8], []), proposals: parseJson(r[9], []), status: String(r[10]), why: String(r[11]),
+        returnStatus: String(r[12] || ''), auto: parseJson(r[13], []), desk: parseJson(r[14], null)
       };
     });
 }
@@ -141,12 +166,15 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return reply({ ok: false, error: 'The sheet is busy with another change. Try again in a few seconds.' });
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const ctx = { ss: ss, who: who, short: who.split('@')[0], now: new Date(), tz: ss.getSpreadsheetTimeZone(), log: [], action: body.action };
+  const ctx = { ss: ss, who: who, short: who.split('@')[0], now: new Date(), tz: ss.getSpreadsheetTimeZone(), log: [], action: body.action,
+    source: body.source === 'mail' ? 'mail' : 'website' };
   try {
     let out;
     if (body.action === 'newOrder') out = newOrder(ctx, body);
     else if (body.action === 'updateOrder') out = updateOrder(ctx, body);
     else if (body.action === 'arrived') out = arrived(ctx, body);
+    else if (body.action === 'syncMails') out = syncMails(ctx, body);
+    else if (body.action === 'mailState') out = mailState(ctx, body);
     else throw new Error('Unknown change "' + body.action + '".');
     return reply(Object.assign({ ok: true, changed: ctx.log.length }, out));
   } catch (err) {
@@ -154,6 +182,52 @@ function doPost(e) {
   } finally {
     try { writeLog(ctx); SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
   }
+}
+
+// From the mail pipeline: adds or refreshes rows in "Desk mails", one per mail, in a single write.
+// Columns A to M are the pipeline's; the desk's columns (handled, accepted, linked) are never overwritten.
+function syncMails(ctx, b) {
+  const sh = ensureTab(ctx.ss, TABS.mails, MAIL_HEAD, [1, 2]);
+  const width = MAIL_HEAD.length, pipe = MAIL_DESK_COL - 1;
+  const last = sh.getLastRow();
+  const rows = last >= 2 ? sh.getRange(2, 1, last - 1, width).getValues() : [];
+  const at = {};
+  rows.forEach(function (r, i) { if (String(r[0]).trim()) at[String(r[0]).trim()] = i; });
+  let added = 0, updated = 0;
+  (b.mails || []).forEach(function (m) {
+    const vals = [m.id, m.received || '', m.category || '', m.from || '', m.subject || '', m.snippet || '',
+      JSON.stringify(m.attachments || []), JSON.stringify(m.ref || {}), JSON.stringify(m.found || []),
+      JSON.stringify(m.proposals || []), m.status || '', m.why || '', m.returnStatus || '', JSON.stringify(m.auto || [])];
+    if (at[m.id] != null) {
+      const r = rows[at[m.id]];
+      if (vals.some(function (v, i) { return String(r[i]) !== String(v); })) { for (let i = 0; i < pipe; i++) r[i] = vals[i]; updated++; }
+    } else {
+      at[m.id] = rows.length;
+      rows.push(vals.concat(['', '', '']));
+      added++;
+    }
+  });
+  if (rows.length) sh.getRange(2, 1, rows.length, width).setValues(rows);
+  const when = stamp(ctx);
+  PropertiesService.getScriptProperties().setProperty('MAILS_SYNCED_AT', when);
+  if (added || updated) ctx.log.push([when, ctx.who, ctx.action, TABS.mails, '', '', '', added + ' added, ' + updated + ' updated']);
+  return { added: added, updated: updated, total: rows.length };
+}
+
+// From the website: a desk user marked a mail handled, accepted or rejected a proposal, or linked it to an order.
+function mailState(ctx, b) {
+  need(b, ['mailId']);
+  const sh = ctx.ss.getSheetByName(TABS.mails);
+  const row = sh ? findRow(sh, 1, b.mailId) : 0;
+  if (!row) throw new Error('This mail is not in the Desk mails tab any more. Read the sheet again.');
+  const cell = sh.getRange(row, MAIL_DESK_COL);
+  const old = String(cell.getValue() || '');
+  const value = JSON.stringify(b.state || {});
+  if (old !== value) {
+    sh.getRange(row, MAIL_DESK_COL, 1, 3).setValues([[value, stamp(ctx), ctx.who]]);
+    ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.mails, b.mailId, 'N' + row, old, value]);
+  }
+  return { mailId: b.mailId };
 }
 
 // A new supplier order, from an accepted PI mail: quantities into a free order column,
@@ -201,6 +275,14 @@ function updateOrder(ctx, b) {
     lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty || '', l.item); });
   }
   const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  // stageSeen: the stage the sender saw. If the desk moved the order since, nothing is written (used by the mail pipeline).
+  if (b.stageSeen != null) {
+    const r = findRow(desk, 1, b.orderId);
+    const now = r ? String(desk.getRange(r, 6).getValue()) : '';
+    if (now && now !== String(b.stageSeen)) {
+      throw conflict('The order moved on since this mail was read, so nothing was written.', [b.orderId + ': ' + b.stageSeen + ' → now ' + now]);
+    }
+  }
   upsertDeskOrder(ctx, desk, b, b.fields || {});
   const tracking = b.line ? addTrackingLine(ctx, b, b.line) : null;
   return { lines: lines.length, tracking: tracking };
@@ -305,7 +387,7 @@ function addTrackingLine(ctx, b, text) {
   const n = leadingInt(b.orderNo);
   if (!n && !b.ref) return null;                     // orders with no number (open India orders) aren't tracked there
   const sh = tab(ctx.ss, TABS.tracking);
-  const line = '- ' + Utilities.formatDate(ctx.now, ctx.tz, 'd MMM') + ': ' + text + ' (' + ctx.short + ', website)';
+  const line = '- ' + Utilities.formatDate(ctx.now, ctx.tz, 'd MMM') + ': ' + text + (ctx.source === 'mail' ? ' (from mail)' : ' (' + ctx.short + ', website)');
   const row = findTracking(sh, b);
   if (row) {
     const cell = sh.getRange(row, TRACK_STATUS);

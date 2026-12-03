@@ -209,7 +209,7 @@
     var c1 = document.getElementById('count-reorder');
     c1.textContent = open.length || ''; c1.classList.toggle('hot', hot);
     document.getElementById('count-orders').textContent = S.data.orders.length || '';
-    var pendingMail = S.data.mails.filter(function (m) { return !(S.data.mailState[m.id] && S.data.mailState[m.id].done); }).length;
+    var pendingMail = S.data.mails.filter(function (m) { return !mailDone(m); }).length;
     document.getElementById('count-mail').textContent = pendingMail || '';
   }
 
@@ -710,14 +710,21 @@
   // =====================================================================
   // Mails: filed by order / invoice / AWB number, each one proposing updates to what it links to
   // =====================================================================
-  var REF_KIND = { order: 'Order', newOrder: 'New PI', awb: 'AWB', amazonOrder: 'Amazon order' };
+  var REF_KIND = { order: 'Order', newOrder: 'New PI', awb: 'AWB', amazonOrder: 'Amazon order', fbaShipment: 'FBA shipment', removalOrder: 'Removal order' };
   var PROP_TAG = { stage: 'Stage', eta: 'Arrival date', log: 'Tracking note', doc: 'Document', qty: 'PI quantities', newOrder: 'New order', rto: 'RTO status' };
 
   function mailById(id) { return S.data.mails.filter(function (m) { return m.id === id; })[0]; }
   function productById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0]; }
   function returnById(id) { return (S.data.returns || []).filter(function (x) { return x.id === id; })[0]; }
   function mstate(m) { return S.data.mailState[m.id] || {}; }
-  function mailDone(m) { return !!mstate(m).done; }
+  // handled: marked so, or every proposal decided (or applied from the mail, or already true), or filed with nothing to do
+  function mailDone(m) {
+    var st = mstate(m);
+    if (st.done) return true;
+    if (!m.proposals.length) return !!(m.ref && m.ref.value) && m.status !== 'needs_review';
+    var o = m.ref && m.ref.type === 'order' ? S.ordersById[m.ref.link] : null;
+    return m.proposals.every(function (p, i) { return (st.props && st.props[i]) || (p.kind === 'stage' && o && o.stage >= p.stage); });
+  }
   function propState(m, i) { var st = mstate(m); return st.props ? st.props[i] : null; }
   function stagesFor(o) { var sup = S.suppliersById[o.supplier]; return S.data.stages[(sup && sup.origin) || 'China'] || S.data.stages.China; }
   function catName(id) { var c = (S.data.mailCategories || []).filter(function (x) { return x[0] === id; })[0]; return c ? c[1] : id; }
@@ -732,18 +739,22 @@
       return { title: r.value, sub: o ? firstName(S.suppliersById[o.supplier]) + ', ' + orderLabel(o) : 'Order not found in tracking', warn: !o };
     }
     if (r.type === 'newOrder') return { title: r.value, sub: 'New PI, not in order tracking yet', warn: true };
+    if (r.type !== 'awb' && r.type !== 'amazonOrder') return { title: (REF_KIND[r.type] || r.type) + ' ' + r.value, sub: m.returnStatus || '' };
     var rec = returnById(r.link);
+    if (!rec && m.returnStatus) return { title: REF_KIND[r.type] + ' ' + r.value, sub: m.returnStatus };
     return { title: REF_KIND[r.type] + ' ' + r.value, sub: rec ? 'In the RTO list, ' + rec.courier : 'Not in the RTO list yet' };
   }
 
   function renderMail() {
     var cats = S.data.mailCategories || [];
     var cat = S.mailCat || 'all', q = (S.mailSearch || '').trim().toLowerCase();
-    var shown = S.data.mails.filter(function (m) {
+    var view = S.mailShow || (S.data.mailsFromSheet ? 'todo' : 'all');
+    var inCat = S.data.mails.filter(function (m) {
       if (cat !== 'all' && m.category !== cat) return false;
       if (!q) return true;
-      return (m.subject + ' ' + m.from + ' ' + (m.ref.value || '') + ' ' + m.snippet).toLowerCase().indexOf(q) >= 0;
+      return (m.subject + ' ' + m.from + ' ' + (m.ref.value || '') + ' ' + m.snippet + ' ' + (m.returnStatus || '')).toLowerCase().indexOf(q) >= 0;
     });
+    var shown = view === 'todo' ? inCat.filter(function (m) { return !mailDone(m); }) : inCat;
     var groups = {}, keys = [];
     shown.forEach(function (m) { var k = groupKey(m); if (!groups[k]) { groups[k] = []; keys.push(k); } groups[k].push(m); });
     keys.forEach(function (k) { groups[k].sort(function (a, b) { return a.received < b.received ? 1 : -1; }); });
@@ -758,10 +769,15 @@
       S.mailSel = first ? first.id : (shown[0] && shown[0].id);
     }
     var undone = function (c) { return S.data.mails.filter(function (m) { return (c === 'all' || m.category === c) && !mailDone(m); }).length; };
+    var MAX_GROUPS = 250, more = keys.length - MAX_GROUPS;
+    var nTodo = inCat.filter(function (m) { return !mailDone(m); }).length;
 
     $main.innerHTML =
       '<section class="day"><h1>Mails</h1><p class="lede">Each mail is filed under the order, invoice, AWB or Amazon order number it mentions. ' +
-        'Accept what was found and the record it links to is updated. Nothing changes until you do.' +
+        (S.data.mailsFromSheet
+          ? 'Mails that prove a step (booking, sailing, arrival, a document) update the order by themselves; the rest wait for you to accept.' +
+            (S.data.mailsSyncedAt ? ' Read from the ops mailbox at ' + esc(S.data.mailsSyncedAt.slice(11, 16)) + ' on ' + esc(E.fmtDate(S.data.mailsSyncedAt.slice(0, 10))) + '.' : '')
+          : 'Accept what was found and the record it links to is updated. Nothing changes until you do.') +
         (API.mode === 'sample' ? ' These mails are examples.' : '') + '</p></section>' +
       '<div class="maildesk">' +
         '<nav class="mail-cats" aria-label="Mail types">' +
@@ -773,8 +789,14 @@
         '</nav>' +
         '<div class="mail-list">' +
           '<label class="field"><span class="sr-only">Search mail</span><input type="search" id="mail-search" placeholder="Search by number, sender or word" value="' + esc(S.mailSearch || '') + '"></label>' +
-          (keys.length ? keys.map(function (k) { return mailGroupHTML(groups[k]); }).join('')
-            : '<div class="empty"><h2>No mail here</h2><p>Mails of this type will show up here as they arrive.</p></div>') +
+          '<div class="mail-show" role="group" aria-label="Show">' +
+            '<button type="button" class="chip" data-act="mail-show" data-show="todo" aria-pressed="' + (view === 'todo') + '">To handle <span class="n">' + nTodo + '</span></button>' +
+            '<button type="button" class="chip" data-act="mail-show" data-show="all" aria-pressed="' + (view === 'all') + '">All <span class="n">' + inCat.length + '</span></button>' +
+          '</div>' +
+          (keys.length ? keys.slice(0, MAX_GROUPS).map(function (k) { return mailGroupHTML(groups[k]); }).join('') +
+              (more > 0 ? '<p class="note-line">Showing the first ' + MAX_GROUPS + ' of ' + keys.length + ' numbers. Search, or pick a type on the left, to narrow it down.</p>' : '')
+            : '<div class="empty"><h2>' + (view === 'todo' && inCat.length ? 'Nothing left to handle here' : 'No mail here') + '</h2><p>' +
+              (view === 'todo' && inCat.length ? 'Choose All to see the ' + inCat.length + ' mails already handled or filed.' : 'Mails of this type will show up here as they arrive.') + '</p></div>') +
         '</div>' +
         '<aside class="mail-panel" aria-label="Selected mail">' + (S.mailSel ? mailPanelHTML(mailById(S.mailSel)) : '') + '</aside>' +
       '</div>';
@@ -837,7 +859,8 @@
       '<div class="prop-top"><span class="prop-what">' + esc(what) + '</span><span class="by ' + p.by + '">' + (p.by === 'ai' ? 'Read by AI' : 'Found by rule') + '</span></div>' +
       '<span class="prop-why">' + esc(p.why) + '</span>' + extra +
       '<div class="prop-act">' + (st
-        ? '<span class="done-note ' + (st === 'accepted' ? 'approved' : 'skipped') + '">' + (st === 'accepted' ? 'Accepted' : st === 'same' ? 'Already at this stage, nothing to change' : 'Rejected') + '</span>'
+        ? '<span class="done-note ' + (st === 'accepted' || st === 'auto' ? 'approved' : 'skipped') + '">' +
+            (st === 'accepted' ? 'Accepted' : st === 'auto' ? 'Applied automatically from this mail' : st === 'same' ? 'Already at this stage, nothing to change' : 'Rejected') + '</span>'
         : '<button type="button" class="btn approve small" data-act="prop-accept" data-id="' + m.id + '" data-i="' + i + '">Accept</button>' +
           '<button type="button" class="btn small" data-act="prop-reject" data-id="' + m.id + '" data-i="' + i + '">Reject</button>') + '</div>' +
       '<p class="error" id="prop-err-' + m.id + '-' + i + '" role="alert"></p>' +
@@ -872,11 +895,14 @@
           '</dd><dt>Status</dt><dd>' + esc(rec.status || 'empty') + '</dd></dl>'
         : '<p class="note-line">This number is not in the RTO list yet.</p>') + '</section>';
     }
-    if (r && r.type === 'newOrder') {
+    if (r && r.type === 'newOrder' && m.proposals.some(function (p) { return p.kind === 'newOrder'; })) {
       return '<section class="card"><h3>Not in order tracking yet</h3><p class="note-line">Accepting “New order” adds ' + esc(r.value) +
         ' to Open orders, so later mails with this number file under it automatically.</p></section>';
     }
-    return '<section class="card"><h3>Link this mail</h3><p class="note-line">No order, invoice, AWB or Amazon order number was found. Choose the order it belongs to.</p>' +
+    if (r && r.value && r.type !== 'newOrder') return '';
+    return '<section class="card"><h3>Link this mail</h3><p class="note-line">' + (r && r.type === 'newOrder'
+        ? 'PI ' + esc(r.value) + ' is not in order tracking. If it belongs to an order there, choose it; a new order is created from the supplier’s own PI mail.'
+        : 'No order, invoice, AWB or Amazon order number was found. Choose the order it belongs to.') + '</p>' +
       '<label class="field">Order<select data-link="' + m.id + '"><option value="">Choose an order</option>' +
       S.data.orders.map(function (x) {
         return '<option value="' + x.id + '">' + esc(firstName(S.suppliersById[x.supplier]) + ', ' + orderLabel(x) + ' (' + x.ref + ')') + '</option>';
@@ -894,11 +920,14 @@
         '<p class="mail-meta">' + esc(m.from) + ', ' + esc(when(m.received)) + '. ' + esc(catName(m.category)) + '</p>' +
         '<h2>' + highlight(m.subject, words) + '</h2><p>' + highlight(m.snippet, words) + '</p>' +
         (m.attachments.length ? '<div class="attach">' + m.attachments.map(function (a) { return '<span>' + esc(a) + '</span>'; }).join('') + '</div>' : '') +
-        (m.ref.value ? '<p class="note-line">Filed under ' + esc(REF_KIND[m.ref.type]) + ' <b>' + esc(m.ref.value) + '</b>, found in the ' + (m.subject.indexOf(m.ref.value) >= 0 ? 'subject' : 'mail') + '.</p>' : '') +
+        (m.ref.value ? '<p class="note-line">Filed under ' + esc(REF_KIND[m.ref.type] || m.ref.type) + ' <b>' + esc(m.ref.value) + '</b>, found in the ' + (m.subject.indexOf(m.ref.value) >= 0 ? 'subject' : 'mail') + '.</p>' : '') +
+        (m.returnStatus ? '<p class="note-line">Courier / Amazon status: <b>' + esc(m.returnStatus) + '</b></p>' : '') +
+        (m.status === 'needs_review' && m.why ? '<p class="note-line">Needs a look: ' + esc(m.why) + '</p>' : '') +
       '</section>' +
       (props ? '<section class="card"><h3>Found in this mail</h3>' + props +
         (!mailDone(m) ? '<div class="prop-act"><button type="button" class="btn quiet small" data-act="mail-done" data-id="' + m.id + '">Mark mail as handled</button></div>' : '') +
-        '</section>' : '') +
+        '</section>'
+        : (!mailDone(m) ? '<section class="card"><div class="prop-act"><button type="button" class="btn quiet small" data-act="mail-done" data-id="' + m.id + '">Mark mail as handled</button></div></section>' : '')) +
       linkedHTML(m);
   }
 
@@ -994,7 +1023,7 @@
     if (!sel || !sel.value) { document.getElementById('link-err-' + id).textContent = 'Choose the order this mail belongs to.'; return; }
     var m = mailById(id), o = S.ordersById[sel.value];
     m.ref = { type: 'order', value: o.ref, link: o.id };
-    if (!m.proposals.length) {
+    if (!m.proposals.length && /packing list|\bPL\b/i.test(m.subject + ' ' + m.attachments.join(' '))) {
       m.proposals = [
         { kind: 'doc', doc: 'pl', by: 'rule', why: '“packing list” in the subject' },
         { kind: 'log', text: 'Packing list received ' + E.fmtDate(m.received.slice(0, 10)), by: 'rule', why: 'mail date' }
@@ -1141,6 +1170,7 @@
       case 'cancel-arrival': S.arrivingOrder = null; renderOrders(); break;
       case 'confirm-arrival': confirmArrival(id); break;
       case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMail(); break;
+      case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMail(); break;
       case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
       case 'prop-accept': acceptProp(id, parseInt(el.dataset.i, 10)); break;
       case 'prop-reject': rejectProp(id, parseInt(el.dataset.i, 10)); break;

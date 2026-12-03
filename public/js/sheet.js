@@ -133,6 +133,25 @@
       }
     });
 
+    // Mails: from the "Desk mails" tab once the mail pipeline has synced (feed.mails is null before that,
+    // and the sample mails stay). Handled / accepted / rejected come from the sheet, so every desk user sees the same.
+    if (Array.isArray(feed.mails)) {
+      data.mails = feed.mails.map(function (m) {
+        return { id: m.id, category: m.category, from: m.from, subject: m.subject, received: m.received, snippet: m.snippet,
+          attachments: m.attachments || [], ref: m.ref || { type: null, value: null, link: null }, found: m.found || [],
+          proposals: m.proposals || [], status: m.status, why: m.why, returnStatus: m.returnStatus || '', auto: m.auto || [] };
+      });
+      data.mailState = {};
+      feed.mails.forEach(function (m) {
+        var st = m.desk ? JSON.parse(JSON.stringify(m.desk)) : {};
+        st.props = st.props || {};
+        (m.auto || []).forEach(function (i) { if (!st.props[i]) st.props[i] = 'auto'; });   // applied by the mail pipeline
+        data.mailState[m.id] = st;
+      });
+      data.mailsFromSheet = true;
+      data.mailsSyncedAt = feed.mailsSyncedAt || null;
+    }
+
     var readDate = isoDate(report.readAt);
     data.sources = [
       { id: 'sheet', name: 'Google Sheet', updated: readDate, time: report.readAt, note: 'Read live from "' + report.title + '"' },
@@ -167,7 +186,8 @@
     }
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
     // signature of what the website uses (readAt changes on every read)
-    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || []]);
+    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || [],
+      feed.mails || [], feed.mailsSyncedAt || '']);
     return feed;
   }
 

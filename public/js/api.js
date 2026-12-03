@@ -234,6 +234,13 @@
         trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
       }));
     },
+    // handled / accepted / rejected / linked: into the Desk mails tab, so every desk user sees it
+    setMailState: async function (id, state) {
+      if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.setMailState(id, state);
+      var clean = JSON.parse(JSON.stringify(state || {}));
+      Object.keys(clean.props || {}).forEach(function (i) { if (clean.props[i] === 'auto') delete clean.props[i]; });
+      return sheetWrite('mailState', { mailId: id, state: clean });
+    },
     // items: [{ productId, ordered, counted, lucknow }] as the person saw them
     markArrived: async function (id, items, note) {
       var o = lastData.orders.filter(function (x) { return x.id === id; })[0];
