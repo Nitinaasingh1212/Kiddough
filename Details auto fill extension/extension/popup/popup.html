@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartFill – Universal Smart Autofill</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="popup-header">
+      <div>
+        <h1>SmartFill</h1>
+        <p class="tagline">One Profile. Every Form.</p>
+      </div>
+      <span id="adapter-badge" class="badge badge-neutral">Ready</span>
+    </header>
+
+    <section class="card">
+      <div class="row"><span>Website</span><strong id="site-host">—</strong></div>
+      <div class="row"><span>Form</span><strong id="form-name">Not scanned</strong></div>
+      <div class="row"><span>Status</span><strong id="compat-status">—</strong></div>
+      <div class="stats-grid">
+        <div class="stat"><strong id="stat-detected">0</strong><span>Detected</span></div>
+        <div class="stat"><strong id="stat-supported">0</strong><span>Supported</span></div>
+        <div class="stat"><strong id="stat-excluded">0</strong><span>Excluded</span></div>
+      </div>
+    </section>
+
+    <section class="actions">
+      <button id="btn-one-click-fill" class="btn btn-primary" type="button">One-Click Autofill (Safe Fields)</button>
+      <button id="btn-scan-preview" class="btn btn-secondary" type="button">Scan &amp; Open Preview</button>
+      <button id="btn-open-dashboard" class="btn btn-secondary" type="button">Open Web Dashboard</button>
+    </section>
+
+    <p id="popup-note" class="note">
+      SmartFill never auto-submits forms or stores banking passwords, OTPs, PINs, CVVs, or e-signatures.
+    </p>
+  </div>
+  <script src="../core/constants.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
+

@@ -1,0 +1,19 @@
+{
+  "name": "smartfill-universal-autofill",
+  "version": "1.0.0",
+  "description": "SmartFill – Universal Smart Autofill Chrome Extension & Web Dashboard with Wooqer Form Compatibility",
+  "private": true,
+  "scripts": {
+    "test": "vitest run",
+    "test:node": "node scripts/run-tests.mjs",
+    "test:watch": "vitest",
+    "dashboard": "node scripts/serve-dashboard.js"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.0"
+  }
+}

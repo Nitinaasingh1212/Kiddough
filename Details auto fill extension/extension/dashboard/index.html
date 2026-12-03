@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartFill Dashboard – One Profile. Every Form.</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>SmartFill – Universal Smart Autofill</h1>
+        <p class="subtitle">One Profile. Every Form.</p>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="reports" type="button">Compatibility Reports</button>
+        <button class="tab" data-tab="profile" type="button">Saved Profile</button>
+        <button class="tab" data-tab="security" type="button">Security Rules</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Compatibility Reports Tab -->
+    <section id="tab-reports" class="tab-panel active">
+      <div class="panel-header">
+        <div>
+          <h2>Website Compatibility Reports</h2>
+          <p class="muted">Track detected forms, adapter status, field coverage, security exclusions, and detection errors.</p>
+        </div>
+        <div class="btn-group">
+          <button id="btn-refresh-reports" class="btn" type="button">Refresh</button>
+          <button id="btn-export-reports" class="btn" type="button">Export JSON</button>
+          <button id="btn-clear-reports" class="btn btn-danger" type="button">Clear Reports</button>
+        </div>
+      </div>
+
+      <div id="report-summary-cards" class="summary-grid"></div>
+
+      <div class="table-card">
+        <table class="report-table">
+          <thead>
+            <tr>
+              <th>Website Hostname</th>
+              <th>Detected Form</th>
+              <th>Detected</th>
+              <th>Supported</th>
+              <th>Unsupported</th>
+              <th>Sensitive Excluded</th>
+              <th>Errors</th>
+              <th>Confidence</th>
+              <th>Adapter Status</th>
+            </tr>
+          </thead>
+          <tbody id="reports-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Profile Tab -->
+    <section id="tab-profile" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>SmartFill Profile <span id="db-status-badge" class="status-pill status-testing">DB: Connecting...</span></h2>
+          <p class="muted">Automatically saved to your Hostinger database and local extension storage. Passwords, OTPs, PINs, CVVs, and e-signatures are blocked.</p>
+        </div>
+        <div class="btn-group">
+          <button id="btn-restore-defaults" class="btn" type="button">Restore Default Fields</button>
+          <button id="btn-clear-profile" class="btn btn-danger" type="button">Clear All Values</button>
+          <button id="btn-save-profile" class="btn btn-primary" type="button">Save Profile</button>
+        </div>
+      </div>
+
+      <div class="profile-toolbar card">
+        <div class="toolbar-group">
+          <label for="profile-selector">Active Profile</label>
+          <select id="profile-selector" class="toolbar-select"></select>
+        </div>
+        <div class="toolbar-group">
+          <label for="profile-name-input">Profile Name (Editable)</label>
+          <input id="profile-name-input" class="toolbar-input" type="text" placeholder="e.g. Company A - Import" />
+        </div>
+        <div class="btn-group">
+          <button id="btn-new-profile" class="btn" type="button">+ New Profile</button>
+          <button id="btn-delete-profile" class="btn btn-danger" type="button">Delete Profile</button>
+        </div>
+      </div>
+
+      <div id="profile-toast" class="toast" hidden></div>
+
+      <div id="custom-fields-section" class="card custom-fields-card">
+        <div class="custom-header">
+          <div>
+            <h3>Add New Field</h3>
+            <p class="muted">Create new fields anytime, edit their labels/values, or delete them. SmartFill matches them by label automatically.</p>
+          </div>
+        </div>
+        <div class="add-detail-row">
+          <input id="new-detail-label" type="text" placeholder="New field label (e.g. Port Code, Authorized Signatory)" />
+          <input id="new-detail-value" type="text" placeholder="Field value" />
+          <button id="btn-add-detail" class="btn btn-primary" type="button">+ Add Field</button>
+        </div>
+        <div id="custom-fields-list" class="custom-fields-list"></div>
+      </div>
+
+      <form id="profile-form" class="profile-grid"></form>
+    </section>
+
+    <!-- Security Rules Tab -->
+    <section id="tab-security" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Banking &amp; Form Security Policy</h2>
+          <p class="muted">Strict safeguards enforced across detection, matching, preview, and autofill.</p>
+        </div>
+      </div>
+      <div class="security-grid">
+        <div class="card">
+          <h3>Strictly Excluded (Never Autofilled or Saved)</h3>
+          <ul id="excluded-rules-list" class="rule-list"></ul>
+        </div>
+        <div class="card">
+          <h3>Field-by-Field Explicit Confirmation Required</h3>
+          <ul id="confirm-rules-list" class="rule-list"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="../core/constants.js"></script>
+  <script src="../core/security.js"></script>
+  <script src="../core/storage.js"></script>
+  <script src="../core/remote-sync.js"></script>
+  <script src="../core/compatibility-report.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+

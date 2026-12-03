@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "SmartFill – Universal Smart Autofill",
+  "version": "1.0.0",
+  "description": "One Profile. Every Form. Save your information once and autofill supported website forms with explicit user approval.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://hdfcbankvl.wooqer.com/*",
+    "https://*.wooqer.com/*",
+    "http://127.0.0.1:4173/*",
+    "http://localhost:4173/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "SmartFill – Universal Smart Autofill"
+  },
+  "options_page": "dashboard/index.html",
+  "icons": {
+    "16": "assets/icon16.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "core/constants.js",
+        "core/security.js",
+        "core/dom-utils.js",
+        "core/storage.js",
+        "core/compatibility-report.js",
+        "core/field-detector.js",
+        "adapters/wooqer.adapter.js",
+        "core/matcher.js",
+        "core/autofill-engine.js",
+        "ui/preview.js",
+        "content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Import of Goods Application - HDFC Bank</title>
+</head>
+<body>
+  <main class="wooqer-form" data-wq-form="true">
+    <h1 data-form-title="true">Import of Goods Application</h1>
+    <form id="hdfc-import-form">
+      <!-- 1. Application Type -->
+      <section class="wq-accordion-item expanded" data-wq-section="1" data-section-name="Application Type">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">1. Application Type</button>
+        <div class="wq-accordion-body">
+          <fieldset class="wq-field">
+            <legend class="wq-label">Application Type *</legend>
+            <label><input type="radio" name="applicationType" value="Advance Remittance" required /> Advance Remittance</label>
+            <label><input type="radio" name="applicationType" value="Direct Import Bill" /> Direct Import Bill</label>
+          </fieldset>
+        </div>
+      </section>
+
+      <!-- 2. Customer Information -->
+      <section class="wq-accordion-item expanded" data-wq-section="2" data-section-name="Customer Information">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">2. Customer Information</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label for="company_name">Company / Importer Name *</label>
+            <input id="company_name" name="companyName" type="text" autocomplete="organization" placeholder="Enter registered company name" required />
+            <small class="wq-hint">Legal entity name as per bank records</small>
+          </div>
+          <div class="wq-field">
+            <label for="contact_email">Email Address *</label>
+            <input id="contact_email" name="email" type="email" autocomplete="email" placeholder="trade@example.com" required />
+          </div>
+          <div class="wq-field">
+            <label for="contact_phone">Telephone Number *</label>
+            <input id="contact_phone" name="phone" type="tel" autocomplete="tel" placeholder="+91 22 0000 0000" required />
+          </div>
+          <div class="wq-field">
+            <label for="iec_code">IEC Code *</label>
+            <input id="iec_code" name="iecCode" type="text" placeholder="10-digit Importer Exporter Code" required />
+          </div>
+          <div class="wq-field">
+            <label for="customer_id">Customer ID / CIF</label>
+            <input id="customer_id" name="customerId" type="text" placeholder="Optional CIF" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Transaction Details -->
+      <section class="wq-accordion-item expanded" data-wq-section="3" data-section-name="Transaction Details">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">3. Transaction Details</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label for="currency_select">Currency *</label>
+            <select id="currency_select" name="currency" required>
+              <option value="">-- Select Currency --</option>
+              <option value="USD">USD - US Dollar</option>
+              <option value="EUR">EUR - Euro</option>
+              <option value="GBP">GBP - British Pound</option>
+            </select>
+          </div>
+          <div class="wq-field">
+            <label for="remittance_amount">Remittance Amount *</label>
+            <input id="remittance_amount" name="remittanceAmount" type="number" step="0.01" required />
+          </div>
+          <div class="wq-field">
+            <label for="debit_account">Debit Account Number *</label>
+            <input id="debit_account" name="accountNumber" type="text" required />
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Beneficiary/Bank Details -->
+      <section class="wq-accordion-item expanded" data-wq-section="4" data-section-name="Beneficiary/Bank Details">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">4. Beneficiary/Bank Details</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label for="beneficiary_name">Beneficiary Name *</label>
+            <input id="beneficiary_name" name="beneficiaryName" type="text" required />
+          </div>
+          <div class="wq-field">
+            <label for="beneficiary_address">Beneficiary Address *</label>
+            <textarea id="beneficiary_address" name="beneficiaryAddress" required></textarea>
+          </div>
+          <div class="wq-field">
+            <label for="beneficiary_country_input">Beneficiary Country *</label>
+            <div class="wq-dropdown" id="beneficiary_country_dropdown" data-custom-dropdown="true" data-name="beneficiaryCountry" data-required="true">
+              <input id="beneficiary_country_input" type="search" role="combobox" class="dropdown-search" placeholder="Search country..." />
+              <input type="hidden" name="beneficiaryCountry" />
+              <ul role="listbox">
+                <li role="option" data-value="DE">Germany</li>
+                <li role="option" data-value="US">United States</li>
+                <li role="option" data-value="UK">United Kingdom</li>
+                <li role="option" data-value="US-NY">United States - New York</li>
+              </ul>
+            </div>
+          </div>
+          <div class="wq-field">
+            <label for="swift_code">SWIFT Code *</label>
+            <input id="swift_code" name="swiftCode" type="text" required />
+          </div>
+          <div class="wq-field">
+            <label for="beneficiary_bank">Beneficiary Bank Name *</label>
+            <input id="beneficiary_bank" name="beneficiaryBankName" type="text" required />
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Foreign Bank Charges -->
+      <section class="wq-accordion-item expanded" data-wq-section="5" data-section-name="Foreign Bank Charges">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">5. Foreign Bank Charges</button>
+        <div class="wq-accordion-body">
+          <fieldset class="wq-field">
+            <legend class="wq-label">Foreign Bank Charges Borne By *</legend>
+            <label><input type="radio" name="foreignBankCharges" value="OUR" /> OUR (Applicant)</label>
+            <label><input type="radio" name="foreignBankCharges" value="BEN" /> BEN (Beneficiary)</label>
+            <label><input type="radio" name="foreignBankCharges" value="SHA" /> SHA (Shared)</label>
+          </fieldset>
+        </div>
+      </section>
+
+      <!-- 6. Shipment Details (Collapsed initially) -->
+      <section class="wq-accordion-item collapsed" data-wq-section="6" data-section-name="Shipment Details">
+        <button type="button" class="wq-accordion-header" aria-expanded="false">6. Shipment Details</button>
+        <div class="wq-accordion-body wq-collapsed" style="display: none;">
+          <div class="wq-field">
+            <label for="port_loading">Port of Loading</label>
+            <input id="port_loading" name="portOfLoading" type="text" />
+          </div>
+          <div class="wq-field">
+            <label for="shipment_date">Shipment Date</label>
+            <input id="shipment_date" name="shipmentDate" type="date" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Invoice Details (Collapsed initially) -->
+      <section class="wq-accordion-item collapsed" data-wq-section="7" data-section-name="Invoice Details">
+        <button type="button" class="wq-accordion-header" aria-expanded="false">7. Invoice Details</button>
+        <div class="wq-accordion-body wq-collapsed" style="display: none;">
+          <div class="wq-field">
+            <label for="invoice_number">Invoice Number</label>
+            <input id="invoice_number" name="invoiceNumber" type="text" />
+          </div>
+          <div class="wq-field">
+            <label for="invoice_date">Invoice Date</label>
+            <input id="invoice_date" name="invoiceDate" type="date" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. Detail of Goods and HSN Code (Collapsed initially) -->
+      <section class="wq-accordion-item collapsed" data-wq-section="8" data-section-name="Detail of Goods and HSN Code">
+        <button type="button" class="wq-accordion-header" aria-expanded="false">8. Detail of Goods and HSN Code</button>
+        <div class="wq-accordion-body wq-collapsed" style="display: none;" id="goods-container">
+          <div class="wq-field">
+            <label for="goods_desc">Description of Goods</label>
+            <input id="goods_desc" name="goodsDescription" type="text" />
+          </div>
+          <div class="wq-field">
+            <label for="hsn_code">HSN Code</label>
+            <input id="hsn_code" name="hsnCode" type="text" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. Exchange Rate Details (Collapsed initially) -->
+      <section class="wq-accordion-item collapsed" data-wq-section="9" data-section-name="Exchange Rate Details">
+        <button type="button" class="wq-accordion-header" aria-expanded="false">9. Exchange Rate Details</button>
+        <div class="wq-accordion-body wq-collapsed" style="display: none;">
+          <div class="wq-field">
+            <label for="exchange_rate">Exchange Rate</label>
+            <input id="exchange_rate" name="exchangeRate" type="number" step="0.0001" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 10. Declaration -->
+      <section class="wq-accordion-item expanded" data-wq-section="10" data-section-name="Declaration">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">10. Declaration</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label><input id="fema_declaration" name="femaDeclaration" type="checkbox" value="agreed" required /> I hereby declare that this import complies with FEMA and RBI guidelines.</label>
+          </div>
+        </div>
+      </section>
+
+      <!-- 11. Account Constitution and e-Signature -->
+      <section class="wq-accordion-item expanded" data-wq-section="11" data-section-name="Account Constitution and e-Signature">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">11. Account Constitution and e-Signature</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label for="account_constitution">Account Constitution *</label>
+            <select id="account_constitution" name="accountConstitution" required>
+              <option value="">Select Constitution</option>
+              <option value="Private Limited">Private Limited</option>
+              <option value="Proprietorship">Proprietorship</option>
+              <option value="Partnership">Partnership</option>
+            </select>
+          </div>
+          <div class="wq-field">
+            <label for="invoice_upload">Upload Supporting Document</label>
+            <input id="invoice_upload" name="supportingDoc" type="file" />
+          </div>
+          <div class="wq-field">
+            <label for="netbanking_password">NetBanking Password</label>
+            <input id="netbanking_password" name="password" type="password" />
+          </div>
+          <div class="wq-field">
+            <label for="otp_code">Enter OTP</label>
+            <input id="otp_code" name="otpCode" type="text" />
+          </div>
+          <div class="wq-field">
+            <canvas id="esign_pad" class="signature-pad" data-signature-pad="true"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- 12. HDFC Bank Privacy Policy -->
+      <section class="wq-accordion-item expanded" data-wq-section="12" data-section-name="HDFC Bank Privacy Policy">
+        <button type="button" class="wq-accordion-header" aria-expanded="true">12. HDFC Bank Privacy Policy</button>
+        <div class="wq-accordion-body">
+          <div class="wq-field">
+            <label><input id="privacy_consent" name="privacyConsent" type="checkbox" value="accepted" required /> I accept the HDFC Bank Privacy Policy.</label>
+          </div>
+          <div class="g-recaptcha" data-captcha="true"></div>
+        </div>
+      </section>
+
+      <button type="submit" id="submit-application">Submit Application</button>
+    </form>
+  </main>
+  <script>
+    document.querySelectorAll('.wq-accordion-header').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var section = btn.closest('.wq-accordion-item');
+        var body = section.querySelector('.wq-accordion-body');
+        var expanded = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+        section.classList.toggle('expanded', !expanded);
+        section.classList.toggle('collapsed', expanded);
+        body.classList.toggle('wq-collapsed', expanded);
+        body.style.display = expanded ? 'none' : 'block';
+      });
+    });
+    document.querySelectorAll('.wq-dropdown [role="option"]').forEach(function (opt) {
+      opt.addEventListener('click', function () {
+        var dd = opt.closest('.wq-dropdown');
+        var val = opt.getAttribute('data-value') || opt.textContent.trim();
+        var hidden = dd.querySelector('input[type="hidden"]');
+        var search = dd.querySelector('input[type="search"]');
+        dd.setAttribute('data-value', val);
+        if (hidden) hidden.value = val;
+        if (search) search.value = opt.textContent.trim();
+      });
+    });
+  </script>
+</body>
+</html>
+
