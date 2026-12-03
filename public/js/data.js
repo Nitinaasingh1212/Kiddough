@@ -29,8 +29,10 @@ window.SAMPLE_DATA = {
  "stages": {
   "China": [
    "PI confirmed",
+   "1st request letter",
    "Advance paid",
    "Goods ready",
+   "2nd request letter",
    "Balance paid",
    "Booked",
    "Sailed",
@@ -3561,7 +3563,7 @@ window.SAMPLE_DATA = {
    "supplier": "jenny",
    "no": "23rd",
    "ref": "JC20260728",
-   "stage": 7,
+   "stage": 9,
    "eta": "2026-12-06",
    "docs": {
     "insurance": true,
@@ -3583,7 +3585,7 @@ window.SAMPLE_DATA = {
    "supplier": "jenny",
    "no": "24th",
    "ref": "JC202610-7",
-   "stage": 5,
+   "stage": 7,
    "eta": "2027-01-05",
    "docs": {
     "insurance": true,
@@ -3605,7 +3607,7 @@ window.SAMPLE_DATA = {
    "supplier": "jenny",
    "no": "25th",
    "ref": "JC20261113",
-   "stage": 1,
+   "stage": 2,
    "eta": "2027-01-28",
    "docs": {
     "insurance": false,
@@ -3626,7 +3628,7 @@ window.SAMPLE_DATA = {
    "supplier": "sarah",
    "no": "28th",
    "ref": "POCB2026025",
-   "stage": 6,
+   "stage": 8,
    "eta": "2026-12-05",
    "docs": {
     "insurance": true,
@@ -3648,7 +3650,7 @@ window.SAMPLE_DATA = {
    "supplier": "sarah",
    "no": "29th",
    "ref": "POCB2026026",
-   "stage": 5,
+   "stage": 7,
    "eta": "2026-12-12",
    "docs": {
     "insurance": true,
@@ -3670,7 +3672,7 @@ window.SAMPLE_DATA = {
    "supplier": "sarah",
    "no": "30th",
    "ref": "POCB2026029",
-   "stage": 5,
+   "stage": 7,
    "eta": "2026-12-20",
    "cartons": 797,
    "cbm": 33.07,
@@ -3694,7 +3696,7 @@ window.SAMPLE_DATA = {
    "supplier": "sarah",
    "no": "31st",
    "ref": "POCB2026030",
-   "stage": 2,
+   "stage": 3,
    "eta": "2027-01-15",
    "docs": {
     "insurance": false,
@@ -3715,7 +3717,7 @@ window.SAMPLE_DATA = {
    "supplier": "sarah",
    "no": "32nd",
    "ref": "POCB2026031",
-   "stage": 1,
+   "stage": 2,
    "eta": "2027-02-01",
    "docs": {
     "insurance": false,
@@ -3756,7 +3758,7 @@ window.SAMPLE_DATA = {
    "supplier": "may",
    "no": "15th",
    "ref": "SH-JL-M-20260903",
-   "stage": 5,
+   "stage": 7,
    "eta": "2026-12-12",
    "docs": {
     "insurance": true,
@@ -3779,7 +3781,7 @@ window.SAMPLE_DATA = {
    "supplier": "may",
    "no": "16th",
    "ref": "SH-JL-M-20261027",
-   "stage": 1,
+   "stage": 2,
    "eta": "2027-02-05",
    "docs": {
     "insurance": false,
@@ -3821,7 +3823,7 @@ window.SAMPLE_DATA = {
    "supplier": "elsa",
    "no": "Open order",
    "ref": "Not in tracking tab",
-   "stage": 1,
+   "stage": 2,
    "eta": "2027-02-15",
    "docs": {},
    "pending": "Add this order to tracking with its PI number",
@@ -4033,9 +4035,10 @@ window.SAMPLE_DATA = {
    "proposals": [
     {
      "kind": "stage",
-     "stage": 3,
+     "stage": 5,
      "by": "rule",
-     "why": "'remittance processed' from the bank"
+     "why": "'remittance processed' from the bank",
+     "stageName": "Balance paid"
     },
     {
      "kind": "log",
@@ -4101,9 +4104,10 @@ window.SAMPLE_DATA = {
    "proposals": [
     {
      "kind": "stage",
-     "stage": 6,
+     "stage": 8,
      "by": "rule",
-     "why": "'arrived' and 'Mundra'"
+     "why": "'arrived' and 'Mundra'",
+     "stageName": "At Indian port"
     },
     {
      "kind": "log",
@@ -4136,9 +4140,10 @@ window.SAMPLE_DATA = {
    "proposals": [
     {
      "kind": "stage",
-     "stage": 8,
+     "stage": 10,
      "by": "rule",
-     "why": "'received' from the warehouse"
+     "why": "'received' from the warehouse",
+     "stageName": "In Lucknow"
     },
     {
      "kind": "log",

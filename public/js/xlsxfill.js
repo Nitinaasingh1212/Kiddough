@@ -149,5 +149,43 @@
     return out;
   }
 
-  root.XlsxFill = { fill: fill, evaluate: evaluate, shift: shift };
+  // Reads the first sheet of an .xlsx into rows: [[A1, B1, …], [A2, B2, …]]. Numbers come back as numbers,
+  // text as text, a formula as its saved result. Used for "Update PI / PL" on Open orders.
+  async function read(buffer) {
+    var JSZip = root.JSZip;
+    var zip = await JSZip.loadAsync(buffer);
+    var shared = [];
+    var ss = zip.file('xl/sharedStrings.xml');
+    if (ss) {
+      var sx = await ss.async('string');
+      sx.replace(/<si>([\s\S]*?)<\/si>/g, function (all, inner) {
+        var t = ''; inner.replace(/<t[^>]*>([\s\S]*?)<\/t>/g, function (a, x) { t += x; return a; });
+        shared.push(unxml(t)); return all;
+      });
+    }
+    var wb = await zip.file('xl/workbook.xml').async('string');
+    var rels = await zip.file('xl/_rels/workbook.xml.rels').async('string');
+    var rid = (/<sheet\b[^>]*r:id="([^"]+)"/.exec(wb) || [])[1];
+    var target = rid ? (new RegExp('Id="' + rid + '"[^>]*Target="([^"]+)"').exec(rels) || new RegExp('Target="([^"]+)"[^>]*Id="' + rid + '"').exec(rels) || [])[1] : null;
+    var path = target ? (target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '')) : 'xl/worksheets/sheet1.xml';
+    var xml = await zip.file(path).async('string');
+    var rows = [];
+    xml.replace(CELL_RE, function (all, col, row, attrs, inner) {
+      var t = attr(attrs, 't'), v = /<v>([^<]*)<\/v>/.exec(inner || ''), val = null;
+      if (t === 's' && v) val = shared[+v[1]];
+      else if (t === 'inlineStr') { var it = ''; (inner || '').replace(/<t[^>]*>([\s\S]*?)<\/t>/g, function (a, x) { it += x; return a; }); val = unxml(it); }
+      else if (t === 'str' && v) val = unxml(v[1]);
+      else if (t === 'b' && v) val = v[1] === '1';
+      else if (v) val = isFinite(+v[1]) ? +v[1] : v[1];
+      if (val === null || val === '') return all;
+      var r = +row - 1, c = colNum(col) - 1;
+      while (rows.length <= r) rows.push([]);
+      rows[r][c] = val;
+      return all;
+    });
+    return rows;
+  }
+  function unxml(s) { return String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'); }
+
+  root.XlsxFill = { fill: fill, read: read, evaluate: evaluate, shift: shift };
 })(typeof window !== 'undefined' ? window : globalThis);

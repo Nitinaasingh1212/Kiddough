@@ -630,6 +630,10 @@
         '<label class="field">Stage<select id="of-stage">' + stages.map(function (s, i) { return '<option value="' + i + '"' + (i === o.stage ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></label>' +
         '<label class="field">Expected in Lucknow<input type="date" id="of-eta" value="' + esc(o.eta) + '"></label>' +
         '<label class="field grow" style="flex:1;min-width:240px">Next step<input type="text" id="of-pending" value="' + esc(o.pending || '') + '"></label>' +
+        '<label class="field">Order completion<input type="date" id="of-completion" value="' + esc(o.completion || '') + '" title="When the supplier says the goods will be ready"></label>' +
+        '<label class="field">Balance due by<input type="date" id="of-balance" value="' + esc(o.balanceDue || '') + '" title="The deadline for the balance payment (2nd request letter)"></label>' +
+        '<label class="field grow" style="flex:1 1 100%">Description (added to the tracking notes, with today\'s date)' +
+          '<textarea id="of-desc" rows="2" placeholder="For example: 1st request letter given to the bank. Balance to be paid before booking."></textarea></label>' +
         (docs.length ? '<div class="checks" role="group" aria-label="Documents received">' + docs.map(function (x) {
           return '<label><input type="checkbox" data-doc="' + x[0] + '"' + (o.docs[x[0]] ? ' checked' : '') + '> ' + esc(x[1]) + '</label>';
         }).join('') + '</div>' : '') +
@@ -637,9 +641,11 @@
         '<button type="button" class="btn quiet" data-act="cancel-order">Cancel</button></div>';
     }
     return '<article class="order" id="order-' + o.id + '">' +
-      '<div class="order-top"><h3>' + esc(orderLabel(o)) + '<span class="ref">' + esc(o.ref) + '</span></h3>' +
+      '<div class="order-top"><h3>' + esc(orderLabel(o)) + '<span class="ref">' + esc(hasNumber(o.ref) ? o.ref : 'no PI number yet') + '</span></h3>' +
         '<p class="eta">Lands in Lucknow about <b>' + E.fmtDate(o.eta) + '</b> (' + (days >= 0 ? 'in ' + days + ' days' : Math.abs(days) + ' days late') + ')' +
-        (o.cartons ? '. ' + fmt(o.cartons) + ' cartons' + (o.cbm ? ', ' + o.cbm + ' CBM' : '') : '') + '</p></div>' +
+        (o.cartons ? '. ' + fmt(o.cartons) + ' cartons' + (o.cbm ? ', ' + o.cbm + ' CBM' : '') : '') + '</p>' +
+        (o.completion || o.balanceDue ? '<p class="eta">' + (o.completion ? 'Order completion <b>' + E.fmtDate(o.completion) + '</b>' : '') +
+          (o.completion && o.balanceDue ? ' · ' : '') + (o.balanceDue ? 'Balance due by <b>' + E.fmtDate(o.balanceDue) + '</b>' : '') + '</p>' : '') + '</div>' +
       '<ol class="stages" aria-label="Progress">' + stages.map(function (s, i) {
         return '<li class="' + (i < o.stage ? 'done' : i === o.stage ? 'now' : '') + '"' + (i === o.stage ? ' aria-current="step"' : '') + '>' + esc(s) + '</li>';
       }).join('') + '</ol>' +
@@ -654,12 +660,131 @@
             lines.map(function (l) { return '<li>' + esc(l.name) + ': ' + fmt(l.qty) + '</li>'; }).join('') + '</ul></details>' : '') +
       (S.arrivingOrder === o.id ? arrivalHTML(o, lines)
         : editing ? form
+        : S.piUpload && S.piUpload.orderId === o.id ? piUploadHTML(o, lines)
         : '<div class="order-actions"><button type="button" class="btn small" data-act="edit-order" data-id="' + o.id + '">Update status</button>' +
+          '<button type="button" class="btn small" data-act="pi-open" data-id="' + o.id + '">Update PI / PL</button>' +
           (API.writes && lines.some(function (l) { return !l.desk; })
             ? '<button type="button" class="btn small" data-act="arrive-order" data-id="' + o.id + '">Mark arrived in Lucknow</button>' : '') +
           (o.inSheet && o.inSheet.by ? '<span class="note-line">Last saved to the sheet by ' + esc(o.inSheet.by) + (o.inSheet.on ? ', ' + esc(o.inSheet.on) : '') + '</span>' : '') +
           '</div>') +
     '</article>';
+  }
+
+  // ---------- Update PI / PL: the supplier's .xlsx gives the PI number and the products ----------
+  // (they change, for example at the port). Bulk items are converted to our packs, as everywhere on the site.
+  function piUploadHTML(o, lines) {
+    var up = S.piUpload, html = '<div class="order-form pi-upload">' +
+      '<p class="note-line">Upload the supplier\'s PI or packing list (.xlsx). The PI number and the products are read from it and compared with what is on file; nothing changes until you press Save.</p>' +
+      '<label class="field">This file is the<select id="pu-kind"><option value="pi"' + (up.kind === 'pl' ? '' : ' selected') + '>PI (proforma invoice)</option>' +
+        '<option value="pl"' + (up.kind === 'pl' ? ' selected' : '') + '>Packing list</option></select></label>' +
+      '<label class="field">File (.xlsx)<input type="file" accept=".xlsx,.xlsm" data-piupload="' + o.id + '"></label>';
+    if (up.reading) html += '<p class="note-line">Reading ' + esc(up.fileName) + '…</p>';
+    if (up.error) html += '<p class="error">' + esc(up.error) + '</p>';
+    if (up.lines) {
+      var now = {}; lines.forEach(function (l) { if (!l.desk) now[l.productId] = (now[l.productId] || 0) + l.qty; });
+      var inFile = {}; up.lines.forEach(function (l) { inFile[l.productId] = (inFile[l.productId] || 0) + l.qty; });
+      var ids = Object.keys(now).concat(Object.keys(inFile).filter(function (k) { return !(k in now); }));
+      var changed = ids.filter(function (k) { return (now[k] || 0) !== (inFile[k] || 0); }).length;
+      html += '<p class="note-line"><b>' + esc(up.fileName) + '</b>: ' + up.lines.length + ' products' + (up.unmatched.length ? ', ' + up.unmatched.length + ' not on the site' : '') + '.</p>';
+      if (up.number) {
+        html += up.number === o.ref ? '<p class="note-line">PI number in the file: <b>' + esc(up.number) + '</b>, same as on file.</p>'
+          : '<label class="check"><input type="checkbox" id="pu-useno" checked> Change the PI number from <b>' + esc(hasNumber(o.ref) ? o.ref : 'none') + '</b> to <b>' + esc(up.number) +
+            '</b> (mails with the old number still file under this order)</label>';
+      }
+      if (up.kind === 'pl') html += '<label class="check"><input type="checkbox" id="pu-useqty"' + (changed ? ' checked' : '') + '> Also update the quantities from the packing list</label>' +
+        '<p class="note-line">The packing list will be marked received.</p>';
+      html += '<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th class="r">On order now</th><th class="r">In this file</th><th class="r">Change</th></tr></thead><tbody>' +
+        ids.map(function (k) {
+          var p = productById(k), a = now[k] || 0, b = inFile[k] || 0;
+          return '<tr' + (a !== b ? ' class="diff"' : '') + '><td>' + esc(p ? p.name : k) + '</td><td class="r">' + fmt(a) + '</td><td class="r">' + fmt(b) + '</td><td class="r">' +
+            (a === b ? '' : (b > a ? '+' : '') + fmt(b - a)) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        (up.unmatched.length ? '<p class="note-line warn">Not on the site, so not counted: ' + esc(up.unmatched.join(', ')) + '</p>' : '') +
+        '<p class="note-line">' + (changed ? changed + ' product' + (changed > 1 ? 's' : '') + ' change. Products on file but not in this file are set to 0.' : 'Quantities are the same as on file.') + '</p>';
+    }
+    html += '<p class="error" id="pu-err" role="alert"></p><div class="order-actions">' +
+      (up.lines ? '<button type="button" class="btn primary" data-act="pi-save" data-id="' + o.id + '">Save to the order</button>' : '') +
+      '<button type="button" class="btn quiet" data-act="pi-cancel">Cancel</button></div></div>';
+    return html;
+  }
+
+  async function readPiFile(id, file) {
+    var o = S.ordersById[id], kind = (document.getElementById('pu-kind') || {}).value || 'pi';
+    S.piUpload = { orderId: id, kind: kind, fileName: file.name, reading: true };
+    renderOrders();
+    try {
+      if (!window.JSZip) await new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = 'vendor/jszip.min.js'; s.onload = ok; s.onerror = bad; document.head.appendChild(s); });
+      var rows = await window.XlsxFill.read(await file.arrayBuffer());
+      var low = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase(); };
+      var hi = -1, cA = -1, cQ = -1, cI = -1;
+      for (var i = 0; i < Math.min(rows.length, 30) && hi < 0; i++) {
+        var r = (rows[i] || []).map(low), a = r.indexOf('asin');
+        var q = r.findIndex(function (x) { return /^(total qty|total quantity|qty|quantity|pcs|total pcs)\b/.test(x) && !/per carton|per ctn/.test(x); });
+        if (a >= 0 && q >= 0) { hi = i; cA = a; cQ = q; cI = r.indexOf('item'); }
+      }
+      if (hi < 0) throw new Error('No header row with "ASIN" and a quantity column (like "Total QTY") in the first sheet.');
+      var number = null;
+      for (var j = 0; j < hi && !number; j++) {
+        (rows[j] || []).forEach(function (v, c) {
+          if (number || !/(invoice|pi|proforma)\s*(no|number|#)/i.test(String(v || ''))) return;
+          var after = String(v).split(/[:#]/).slice(1).join(':').trim();
+          number = after || String(((rows[j] || []).slice(c + 1).filter(function (x) { return x != null && String(x).trim(); })[0]) || '').trim() || null;
+        });
+      }
+      var cat = (S.data.catalogue || {})[o.supplier], byRow = {}, byAsin = {};
+      (cat ? cat.rows : []).forEach(function (x) { byRow[x.row] = x; (byAsin[x.asin] = byAsin[x.asin] || []).push(x); });
+      var lines = [], unmatched = [];
+      for (var k = hi + 1; k < rows.length; k++) {
+        var row = rows[k] || [], asin = row[cA] != null ? String(row[cA]).trim() : '', qty = Number(row[cQ]);
+        if (!asin && row.some(function (v) { return /^total/i.test(String(v || '')); })) break;
+        if (!asin || !(qty > 0)) continue;
+        var item = low(row[cI >= 0 ? cI : 1]);
+        var c = byRow[k + 1] && (low(byRow[k + 1].item) === item || byRow[k + 1].asin === asin) ? byRow[k + 1]
+          : (byAsin[asin] || []).length === 1 ? byAsin[asin][0] : (byAsin[asin] || []).filter(function (x) { return low(x.item) === item; })[0];
+        var pid = c && c.productId, pieces = (c && c.piecesPerUnit) || 1;
+        if (!pid) { var p = S.data.products.filter(function (x) { return x.asin === asin && x.supplier === o.supplier; })[0]; pid = p && p.id; pieces = 1; }
+        if (!pid) { unmatched.push((row[cI >= 0 ? cI : 1] || asin) + ''); continue; }
+        lines.push({ productId: pid, qty: Math.round(qty / pieces), fileQty: qty });
+      }
+      if (!lines.length) throw new Error('Found the header row but no products with a quantity under it.');
+      S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: number, lines: lines, unmatched: unmatched };
+    } catch (e) {
+      S.piUpload = { orderId: id, kind: kind, fileName: file.name, error: 'Could not read ' + file.name + ': ' + e.message };
+    }
+    renderOrders();
+  }
+
+  async function savePiFile(id) {
+    var o = S.ordersById[id], up = S.piUpload, err = document.getElementById('pu-err');
+    var useNo = document.getElementById('pu-useno'), useQty = up.kind === 'pi' || (document.getElementById('pu-useqty') || {}).checked;
+    var before = JSON.parse(JSON.stringify(o)), patch = {};
+    if (useQty) {
+      var seen = {}, want = {};
+      S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { if (l.order === id && !l.desk) seen[p.id] = (seen[p.id] || 0) + l.qty; }); });
+      up.lines.forEach(function (l) { want[l.productId] = (want[l.productId] || 0) + l.qty; });
+      Object.keys(seen).forEach(function (k) { if (!(k in want)) want[k] = 0; });   // dropped from the product list
+      patch.lines = Object.keys(want).map(function (k) { return { productId: k, qty: want[k] }; });
+      patch.linesSeen = seen;
+    }
+    if (useNo && useNo.checked && up.number && up.number !== o.ref) {
+      patch.ref = up.number;
+      patch.earlierRefs = (o.earlierRefs || []).concat(hasNumber(o.ref) ? [o.ref] : []);
+      o.ref = up.number;
+    }
+    if (up.kind === 'pl') { patch.docs = Object.assign({}, o.docs); patch.docs.pl = true; }
+    patch.log = (o.log || []).concat([(up.kind === 'pl' ? 'Packing list' : 'PI') + ' updated from ' + up.fileName + (useQty ? ' (' + up.lines.length + ' products)' : '')]);
+    try {
+      await API.updateOrder(id, patch, before);
+      if (patch.lines) patch.lines.forEach(function (l) {
+        var p = productById(l.productId); if (!p) return;
+        p.onOrder = (p.onOrder || []).filter(function (x) { return x.order !== id; }).concat(l.qty ? [{ order: id, qty: l.qty }] : []);
+      });
+      if (patch.earlierRefs) o.earlierRefs = patch.earlierRefs;
+      if (patch.docs) o.docs = patch.docs;
+      o.log = patch.log;
+      S.piUpload = null; recompute(); render();
+      toast(orderLabel(o) + ' updated from ' + up.fileName + (patch.ref ? '. PI number is now ' + patch.ref : '') + (API.writes ? '. Written to the sheet.' : ''));
+    } catch (e) { o.ref = before.ref; if (err) err.textContent = 'Not saved: ' + conflictText(e); }
   }
 
   // The order reached Lucknow: she types what was counted, then the sheet adds it to Current in lko,
@@ -711,6 +836,11 @@
       docs: Object.assign({}, o.docs)
     };
     $main.querySelectorAll('#order-' + id + ' [data-doc]').forEach(function (c) { patch.docs[c.dataset.doc] = c.checked; });
+    var comp = document.getElementById('of-completion').value, bal = document.getElementById('of-balance').value;
+    var desc = document.getElementById('of-desc').value.trim();
+    if (comp !== (o.completion || '')) patch.completion = comp;
+    if (bal !== (o.balanceDue || '')) patch.balanceDue = bal;
+    if (desc) patch.log = (o.log || []).concat([desc]);
     var before = JSON.parse(JSON.stringify(o));
     Object.assign(o, patch);
     S.editingOrder = null; recompute(); render();
@@ -722,7 +852,7 @@
   // Mails: filed by order / invoice / AWB number, each one proposing updates to what it links to
   // =====================================================================
   var REF_KIND = { order: 'Order', newOrder: 'New PI', awb: 'AWB', amazonOrder: 'Amazon order', fbaShipment: 'FBA shipment', removalOrder: 'Removal order' };
-  var PROP_TAG = { stage: 'Stage', eta: 'Arrival date', log: 'Tracking note', doc: 'Document', qty: 'PI quantities', newOrder: 'New order', rto: 'RTO status' };
+  var PROP_TAG = { stage: 'Stage', eta: 'Arrival date', log: 'Tracking note', doc: 'Document', qty: 'PI quantities', newOrder: 'New order', rto: 'RTO status', completion: 'Completion date' };
 
   function mailById(id) { return S.data.mails.filter(function (m) { return m.id === id; })[0]; }
   function productById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0]; }
@@ -731,9 +861,17 @@
   // a suggestion that is already true of the order: the stage is reached, or the note is already there
   function settled(p, o) {
     if (!o) return false;
-    if (p.kind === 'stage') return o.stage >= p.stage;
+    if (p.kind === 'stage') return o.stage >= propStage(p, o);
+    if (p.kind === 'completion') return o.completion === p.date;
     if (p.kind === 'log') return (o.log || []).indexOf(p.text) >= 0;
     return false;
+  }
+
+  // a stage proposal's stage in this order's stage list (by name, so adding a stage never shifts it)
+  function propStage(p, o) {
+    if (!p.stageName || !o) return p.stage;
+    var i = stagesFor(o).indexOf(p.stageName);
+    return i >= 0 ? i : p.stage;
   }
 
   // which of the views a mail is in: needs you, updated by mail (and nothing left to do), or filed / handled
@@ -792,13 +930,15 @@
   function renderMailInner() {
     var cats = S.data.mailCategories || [];
     var cat = S.mailCat || 'all', q = (S.mailSearch || '').trim().toLowerCase();
-    var view = S.mailShow || (S.data.mailsFromSheet ? 'todo' : 'all');
+    var view = S.mailShow || (daily(cat) || !S.data.mailsFromSheet ? 'all' : 'todo');   // courier notices: all of them, by day
+    var status = daily(cat) ? (S.mailStatus || '') : '';
     var from = S.mailFrom || '', within = S.mailWhen || '';
     var since = within ? new Date(Date.now() - (+within) * 86400000) : null;
     if (since && within === '1') since.setHours(0, 0, 0, 0);
     var inCat = S.data.mails.filter(function (m) {
       if (cat !== 'all' && m.category !== cat) return false;
       if (from && m.from !== from) return false;
+      if (status && (m.returnStatus || 'Other') !== status) return false;
       if (since && new Date(m.received) < since) return false;
       if (!q) return true;
       return (m.subject + ' ' + m.from + ' ' + (m.ref.value || '') + ' ' + m.snippet + ' ' + (m.returnStatus || '')).toLowerCase().indexOf(q) >= 0;
@@ -809,10 +949,12 @@
     var senders = {};
     S.data.mails.forEach(function (m) { senders[m.from] = (senders[m.from] || 0) + 1; });
     var senderList = Object.keys(senders).sort(function (a, b) { return senders[b] - senders[a]; }).slice(0, 25);
+    // courier and Amazon notices: by day, newest first; everything else by the number it mentions
+    var byDay = daily(cat);
     var groups = {}, keys = [];
-    shown.forEach(function (m) { var k = groupKey(m); if (!groups[k]) { groups[k] = []; keys.push(k); } groups[k].push(m); });
+    shown.forEach(function (m) { var k = byDay ? 'day:' + String(m.received || '').slice(0, 10) : groupKey(m); if (!groups[k]) { groups[k] = []; keys.push(k); } groups[k].push(m); });
     keys.forEach(function (k) { groups[k].sort(function (a, b) { return a.received < b.received ? 1 : -1; }); });
-    keys.sort(function (a, b) {
+    keys.sort(byDay ? function (a, b) { return a < b ? 1 : -1; } : function (a, b) {
       var ha = groupHead(groups[a][0]).warn ? 0 : 1, hb = groupHead(groups[b][0]).warn ? 0 : 1;
       var da = groups[a].every(mailDone) ? 1 : 0, db = groups[b].every(mailDone) ? 1 : 0;
       return (da - db) || (ha - hb) || (groups[a][0].received < groups[b][0].received ? 1 : -1);
@@ -854,7 +996,9 @@
               return '<option value="' + esc(s) + '"' + (s === from ? ' selected' : '') + '>' + esc(s) + ' (' + senders[s] + ')</option>'; }).join('') + '</select></label>' +
             '<label class="field">When<select data-mailfilter="when">' + [['', 'Any time'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(function (w) {
               return '<option value="' + w[0] + '"' + (w[0] === within ? ' selected' : '') + '>' + w[1] + '</option>'; }).join('') + '</select></label>' +
-            (from || within || q || cat !== 'all' ? '<button type="button" class="btn quiet small" data-act="mail-clear">Clear filters</button>' : '') +
+            (daily(cat) ? '<label class="field">Courier / Amazon status<select data-mailfilter="status"><option value="">Any</option>' + statusOptions(cat).map(function (o) {
+              return '<option value="' + esc(o[0]) + '"' + (o[0] === status ? ' selected' : '') + '>' + esc(o[0]) + ' (' + o[1] + ')</option>'; }).join('') + '</select></label>' : '') +
+            (from || within || q || status || cat !== 'all' ? '<button type="button" class="btn quiet small" data-act="mail-clear">Clear filters</button>' : '') +
           '</div>' +
           (keys.length ? keys.slice(0, MAX_GROUPS).map(function (k) { return mailGroupHTML(groups[k]); }).join('') +
               (more > 0 ? '<p class="note-line">Showing the first ' + MAX_GROUPS + ' of ' + keys.length + ' numbers. Search, or pick a type on the left, to narrow it down.</p>' : '')
@@ -864,8 +1008,25 @@
       '</div>';
   }
 
+  function daily(cat) { return cat === 'delivery' || cat === 'returns'; }
+  function statusOptions(cat) {
+    var n = {};
+    S.data.mails.forEach(function (m) { if (m.category === cat) { var s = m.returnStatus || 'Other'; n[s] = (n[s] || 0) + 1; } });
+    return Object.keys(n).sort(function (a, b) { return n[b] - n[a]; }).map(function (s) { return [s, n[s]]; });
+  }
+  function dayHead(list) {
+    var d = String(list[0].received || '').slice(0, 10), t = new Date(), y = new Date(Date.now() - 86400000);
+    var iso = function (x) { return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
+    var title = d === iso(t) ? 'Today' : d === iso(y) ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    var by = {};
+    list.forEach(function (m) { var s = m.returnStatus || 'Other'; by[s] = (by[s] || 0) + 1; });
+    var sub = list.length + ' mail' + (list.length > 1 ? 's' : '') + ': ' + Object.keys(by).sort(function (a, b) { return by[b] - by[a]; })
+      .map(function (s) { return by[s] + ' ' + s; }).join(', ');
+    return { title: title, sub: sub, warn: false };
+  }
+
   function mailGroupHTML(list) {
-    var h = groupHead(list[0]);
+    var h = daily(S.mailCat || 'all') ? dayHead(list) : groupHead(list[0]);
     return '<section class="mgroup' + (h.warn ? ' warn' : '') + '">' +
       '<header class="mgroup-head"><b>' + esc(h.title) + '</b><span>' + esc(h.sub) + '</span></header>' +
       list.map(function (m) {
@@ -884,9 +1045,14 @@
   function propHTML(m, p, i, o) {
     var st = propState(m, i), what = '', extra = '';
     var stages = o ? stagesFor(o) : null;
-    if (p.kind === 'stage' && o && o.stage >= p.stage && !st) st = 'same';
+    if (p.kind === 'stage' && o && o.stage >= propStage(p, o) && !st) st = 'same';
     if (p.kind === 'log' && o && (o.log || []).indexOf(p.text) >= 0 && !st) st = 'noted';
-    if (p.kind === 'stage') what = 'Move to “' + stages[p.stage] + '”' + (o ? ' (now “' + stages[o.stage] + '”)' : '');
+    if (p.kind === 'stage') what = 'Move to “' + (p.stageName || stages[p.stage]) + '”' + (o ? ' (now “' + stages[o.stage] + '”)' : '');
+    if (p.kind === 'completion') {
+      what = 'Order completion date' + (o && o.completion ? ' (now ' + E.fmtDate(o.completion) + ')' : '');
+      if (!st) extra = '<input type="date" data-prop-input="' + m.id + '-' + i + '" value="' + esc(p.date) + '" aria-label="Order completion date">';
+      else what += ': ' + E.fmtDate(p.date);
+    }
     if (p.kind === 'eta') {
       what = 'Expected in Lucknow' + (o ? ' (now ' + E.fmtDate(o.eta) + ')' : '');
       if (!st) extra = '<input type="date" data-prop-input="' + m.id + '-' + i + '" value="' + esc(p.eta) + '" aria-label="Expected in Lucknow">';
@@ -1088,7 +1254,11 @@
     var input = $main.querySelector('[data-prop-input="' + id + '-' + i + '"]');
     var patch = null, msg = 'Saved';
     try {
-      if (p.kind === 'stage') { patch = { stage: p.stage }; msg = orderLabel(o) + ' moved to ' + stagesFor(o)[p.stage]; }
+      if (p.kind === 'stage') { var si = propStage(p, o); patch = { stage: si }; msg = orderLabel(o) + ' moved to ' + stagesFor(o)[si]; }
+      if (p.kind === 'completion') {
+        var cd = input && input.value; if (!cd) { err.textContent = 'Enter the completion date first.'; return; }
+        p.date = cd; patch = { completion: cd }; msg = orderLabel(o) + ': order completion ' + E.fmtDate(cd);
+      }
       if (p.kind === 'eta') {
         var v = input && input.value; if (!v) { err.textContent = 'Enter the expected date first.'; return; }
         p.eta = v; patch = { eta: v }; msg = orderLabel(o) + ' now lands about ' + E.fmtDate(v) + '. The order list bars moved.';
@@ -1358,13 +1528,16 @@
       case 'arrive-order': S.arrivingOrder = id; S.editingOrder = null; renderOrders(); var f0 = $main.querySelector('[data-arrival] input'); if (f0) f0.focus(); break;
       case 'cancel-arrival': S.arrivingOrder = null; renderOrders(); break;
       case 'confirm-arrival': busy(el, confirmArrival(id)); break;
-      case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; renderMailTop(); break;
+      case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; S.mailShow = null; S.mailStatus = ''; renderMailTop(); break;
       case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMailTop(); break;
-      case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailCat = 'all'; S.mailSel = null; renderMailTop(); break;
+      case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailStatus = ''; S.mailCat = 'all'; S.mailShow = null; S.mailSel = null; renderMailTop(); break;
       case 'reply-open': S.replyOpen = id; renderMail(); var rb = document.getElementById('reply-body'); if (rb) { rb.focus(); rb.setSelectionRange(rb.value.indexOf('\n\n') + 2, rb.value.indexOf('\n\n') + 2); } break;
       case 'reply-cancel': S.replyOpen = null; renderMail(); break;
       case 'reply-send': busy(el, sendReply(id)); break;
       case 'pi-new-order': busy(el, newOrderFromPi(id)); break;
+      case 'pi-open': S.piUpload = { orderId: id, kind: 'pi' }; S.editingOrder = null; renderOrders(); break;
+      case 'pi-cancel': S.piUpload = null; renderOrders(); break;
+      case 'pi-save': busy(el, savePiFile(id)); break;
       case 'mail-open': S.mailSel = id; renderMail(); var pn = $main.querySelector('.mail-panel'); if (pn && window.innerWidth < 1180) pn.scrollIntoView({ behavior: 'smooth' }); break;
       case 'prop-accept': busy(el, acceptProp(id, parseInt(el.dataset.i, 10))); break;
       case 'prop-reject': busy(el, rejectProp(id, parseInt(el.dataset.i, 10))); break;
@@ -1388,8 +1561,10 @@
       scheduleRender();
     }
     if (t.dataset && t.dataset.upload && t.files && t.files[0]) upload(t.dataset.upload, t.files[0]);
+    if (t.dataset && t.dataset.piupload && t.files && t.files[0]) readPiFile(t.dataset.piupload, t.files[0]);
+    if (t.id === 'pu-kind' && S.piUpload) S.piUpload.kind = t.value;
     if (t.dataset && t.dataset.mailfilter) {
-      if (t.dataset.mailfilter === 'from') S.mailFrom = t.value; else S.mailWhen = t.value;
+      if (t.dataset.mailfilter === 'from') S.mailFrom = t.value; else if (t.dataset.mailfilter === 'status') S.mailStatus = t.value; else S.mailWhen = t.value;
       S.mailSel = null; renderMailTop();
     }
   });

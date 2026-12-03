@@ -15,3 +15,5 @@ mail-pipeline/*.local.json
 mail-pipeline/watch.lock
 # the supplier's original PI file (a copy lives in public/templates/)
 /PI--*.xlsx
+# saved page source of the HDFC form (from a signed-in session): keep it out of git
+Details auto fill extension/view-souce.text

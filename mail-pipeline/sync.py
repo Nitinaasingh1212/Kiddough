@@ -36,7 +36,32 @@ from run import DATA, supplier_name
 
 HERE = Path(__file__).resolve().parent
 BOT = "mail"
-AUTO_STAGES = {"China": {4, 5, 6, 7}, "India": {1}}
+AUTO_STAGES = {"China": {"Booked", "Sailed", "At Indian port", "At ICD PPG"}, "India": {"Dispatched"}}
+# China stages before "1st request letter" and "2nd request letter" were added (3 Dec 2026): stage proposals
+# frozen before then carry these numbers
+OLD_CHINA = ["PI confirmed", "Advance paid", "Goods ready", "Balance paid", "Booked", "Sailed", "At Indian port", "At ICD PPG", "In Lucknow"]
+
+
+def stage_name(p, stages):
+    """The stage a proposal means, by name (old proposals only had a number in the old China list)."""
+    if p.get("stageName"):
+        return p["stageName"]
+    return OLD_CHINA[p["stage"]] if len(stages) == 11 and 0 <= p["stage"] < len(OLD_CHINA) else stages[p["stage"]]
+
+
+def migrate(proposals, ref, order):
+    """Stage proposals get their name, and the number they have in today's stage list."""
+    if not order:
+        return proposals
+    sup = next(s for s in ref["suppliers"] if s["id"] == order["supplier"])
+    stages = ref["stages"]["India" if sup.get("origin") == "India" else "China"]
+    out = []
+    for p in proposals:
+        if p.get("kind") == "stage":
+            name = stage_name(p, stages)
+            p = dict(p, stageName=name, stage=stages.index(name) if name in stages else p["stage"])
+        out.append(p)
+    return out
 DOC_NAMES = rules.DOC_NAMES
 
 
@@ -103,12 +128,16 @@ def orders_now(ref, feed):
         stages = ref["stages"]["India" if sup.get("origin") == "India" else "China"]
         if d.get("stage") in stages:
             o["stage"] = stages.index(d["stage"])
-        for k in ("eta", "docs", "log", "no", "ref"):
+        for k in ("eta", "docs", "log", "no", "ref", "completion", "earlierRefs"):
             if d.get(k):
                 o[k] = d[k]
         o["_desk_stage"] = d.get("stage") or ""
     ref["orders"] = orders
-    ref["orders_by_key"] = {rules.key(o["ref"]): o for o in orders if o.get("ref") and re.search(r"\d", o["ref"])}
+    ref["orders_by_key"] = {}
+    for o in orders:                       # a PI number changed at the port: mails with the old one still file here
+        for r in [o.get("ref")] + list(o.get("earlierRefs") or []):
+            if r and re.search(r"\d", r):
+                ref["orders_by_key"].setdefault(rules.key(r), o)
     return {o["id"]: o for o in orders}
 
 
@@ -125,7 +154,7 @@ def auto_ok(p, order, ref, sender_kind):
     sup = next(s for s in ref["suppliers"] if s["id"] == order["supplier"])
     origin = "India" if sup.get("origin") == "India" else "China"
     if p["kind"] == "stage":
-        return p["stage"] in AUTO_STAGES[origin] and p["stage"] > order.get("stage", 0)
+        return p.get("stageName") in AUTO_STAGES[origin] and p["stage"] > order.get("stage", 0)
     if p["kind"] == "doc":
         return not (order.get("docs") or {}).get(p["doc"])
     if p["kind"] == "log":
@@ -190,6 +219,7 @@ def main():
 
         # automatic changes from this mail
         order = orders.get(r["ref"]["link"]) if r["ref"]["type"] == "order" else None
+        proposals = migrate(proposals, ref, order)
         todo = []
         if order and not a.no_auto and (m["received"] or "") >= auto_since and not desk.get("done"):
             todo = [i for i, p in enumerate(proposals)

@@ -64,6 +64,9 @@
       if (d.pending) o.pending = d.pending;
       if (d.docs) o.docs = d.docs;
       if (d.log) o.log = d.log;
+      if (d.completion) o.completion = d.completion;
+      if (d.balanceDue) o.balanceDue = d.balanceDue;
+      if (d.earlierRefs && d.earlierRefs.length) o.earlierRefs = d.earlierRefs;
       o.inSheet = { by: d.updatedBy, on: d.updatedOn };
       if (d.slot != null) {
         var c = cols[sup.id] = (cols[sup.id] || [null, null, null, null]).map(function (x) { return x === d.id ? null : x; });

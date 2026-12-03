@@ -56,8 +56,11 @@ const COL = { supplier: 1, item: 3, lucknow: 6, firstOrder: 10, orderSlots: 4 };
 const TRACK_STATUS = 4;   // column D of "order tracking"
 
 const DESK_HEAD = ['Order id', 'Supplier', 'Order no', 'Ref', 'Order column', 'Stage', 'Expected in Lucknow',
-  'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by'];
-const ARCHIVE_HEAD = DESK_HEAD.concat(['Archived on', 'Archived by', 'Why', 'Received']);
+  'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by',
+  // added 3 Dec 2026 (after the first twelve, so older rows keep their places)
+  'Earlier PI numbers', 'Order completion', 'Balance due by'];
+const DESK_BASE = 12;   // the first twelve columns, as the archive tab has them
+const ARCHIVE_HEAD = DESK_HEAD.slice(0, DESK_BASE).concat(['Archived on', 'Archived by', 'Why', 'Received']).concat(DESK_HEAD.slice(DESK_BASE));
 const LOG_HEAD = ['When', 'Who', 'Change', 'Tab', 'Row', 'Column', 'Old', 'New'];
 // One row per mail. Columns A to N and R come from the mail pipeline; O to Q are the desk's (handled, accepted, linked).
 const MAIL_HEAD = ['Mail id', 'Received', 'Category', 'From', 'Subject', 'Snippet', 'Attachments', 'Ref', 'Found',
@@ -137,7 +140,9 @@ function readDeskOrders(ss, tz) {
         id: String(r[0]).trim(), supplier: String(r[1]), no: String(r[2]), ref: String(r[3]),
         slot: slotIndex(r[4]), stage: String(r[5]), eta: dateText(r[6], tz), pending: String(r[7]),
         docs: parseJson(r[8], null), log: parseJson(r[9], null),
-        updatedOn: dateText(r[10], tz, true), updatedBy: String(r[11])
+        updatedOn: dateText(r[10], tz, true), updatedBy: String(r[11]),
+        earlierRefs: String(r[12] || '').split(',').map(function (s) { return s.trim(); }).filter(String),
+        completion: dateText(r[13], tz), balanceDue: dateText(r[14], tz)
       };
     });
 }
@@ -475,10 +480,16 @@ function upsertDeskOrder(ctx, sh, b, f) {
   if (f.docs != null) next[8] = JSON.stringify(f.docs);
   if (f.log != null) next[9] = JSON.stringify(f.log);
   next[10] = stamp(ctx); next[11] = ctx.who;
+  while (next.length < DESK_HEAD.length) next.push('');
+  if (f.earlierRefs != null) next[12] = [].concat(f.earlierRefs).join(', ');
+  if (f.completion != null) next[13] = f.completion;
+  if (f.balanceDue != null) next[14] = f.balanceDue;
   const at = row || sh.getLastRow() + 1;
+  if (sh.getLastColumn() < DESK_HEAD.length) sh.getRange(1, 1, 1, DESK_HEAD.length).setValues([DESK_HEAD]);   // titles for new columns
   sh.getRange(at, 1, 1, DESK_HEAD.length).setValues([next]);
-  for (let i = 0; i < 10; i++) {
-    if (String(before[i]) !== String(next[i])) ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), b.orderId, DESK_HEAD[i], before[i], next[i]]);
+  for (let i = 0; i < DESK_HEAD.length; i++) {
+    if (i === 10 || i === 11) continue;
+    if (String(before[i] == null ? '' : before[i]) !== String(next[i])) ctx.log.push([stamp(ctx), ctx.who, ctx.action, sh.getName(), b.orderId, DESK_HEAD[i], before[i], next[i]]);
   }
 }
 
@@ -550,9 +561,10 @@ function archiveDeskOrder(ctx, b, why, received) {
   if (row) {
     values = desk.getRange(row, 1, 1, DESK_HEAD.length).getValues()[0];
   } else {
-    values = [b.orderId, b.supplier, b.orderNo || '', b.ref || '', colLetter(slotColumn(b.slot)), '', '', '', '', '', '', ''];
+    values = [b.orderId, b.supplier, b.orderNo || '', b.ref || '', colLetter(slotColumn(b.slot)), '', '', '', '', '', '', '', '', '', ''];
   }
-  arch.getRange(arch.getLastRow() + 1, 1, 1, ARCHIVE_HEAD.length).setValues([values.concat([stamp(ctx), ctx.who, why, received])]);
+  arch.getRange(arch.getLastRow() + 1, 1, 1, ARCHIVE_HEAD.length).setValues([
+    values.slice(0, DESK_BASE).concat([stamp(ctx), ctx.who, why, received]).concat(values.slice(DESK_BASE))]);
   if (row) desk.deleteRow(row);
   ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.deskOrders, b.orderId, row ? 'row ' + row : '', '(open)', 'moved to ' + TABS.deskArchive]);
 }

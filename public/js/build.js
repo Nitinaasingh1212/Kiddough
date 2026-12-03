@@ -25,15 +25,18 @@
   function round2(x) { return Math.round(x * 100) / 100; }
 
   // ---------------- the numbers for one line
+  // Everything on screen is in our packs. Only the downloaded files are in the supplier's units
+  // (pieces for bulk items: a pack of 10 corner guards is 10 pieces on Jenny's PI).
   function lineFor(x) {
     var r = x.productId ? S().byId[x.productId] : null;
     var po = B.po[x.row] || 0;
-    var pieces = x.piecesPerUnit || 1, per = x.perCarton || 1;
-    var piAuto = po > 0 ? Math.ceil(po * pieces / per) * per : 0;
+    var pieces = x.piecesPerUnit || 1, per = x.perCarton || 1, perPacks = per / pieces;   // one carton, in our packs
+    var piAuto = po > 0 ? Math.ceil(po / perPacks - 1e-9) * perPacks : 0;                  // rounded up to full cartons
     var pi = B.piEdited[x.row] ? (B.pi[x.row] || 0) : piAuto;
-    var cartons = pi / per;
-    return { x: x, r: r, po: po, pi: pi, piAuto: piAuto, cartons: cartons, cbm: cartons * (x.cbm || 0), amount: pi * (x.price || 0),
-      poPieces: po * pieces, fractional: po > 0 && Math.abs(po * pieces / per - Math.round(po * pieces / per)) > 1e-9 };
+    var cartons = pi / perPacks;
+    return { x: x, r: r, po: po, pi: pi, piAuto: piAuto, cartons: cartons, cbm: cartons * (x.cbm || 0), amount: pi * pieces * (x.price || 0),
+      poPieces: po * pieces, piPieces: pi * pieces, perPacks: perPacks,
+      fractional: po > 0 && Math.abs(po / perPacks - Math.round(po / perPacks)) > 1e-9 };
   }
   function lines() { return cat().rows.map(lineFor); }
   function totals(ls) {
@@ -47,7 +50,7 @@
   function start(supplier) {
     var s = sup(supplier);
     B = { supplier: supplier, id: 'b' + Date.now().toString(36), po: {}, pi: {}, poEdited: {}, piEdited: {}, date: today(),
-      poNo: 'KD-PO-' + C.firstName(s).toUpperCase() + (s.nextOrderNo ? '-' + s.nextOrderNo : ''), piNo: 'JC' + today().replace(/-/g, ''),
+      poNo: 'KD-PO-' + C.firstName(s).toUpperCase() + (s.nextOrderNo ? '-' + s.nextOrderNo : ''), piNo: '',
       savedAt: null, savedBy: null, openedDraft: null };
   }
 
@@ -132,6 +135,8 @@
     return '';
   }
 
+  function pcsNote(l) { return l.pi ? '= ' + C.fmt(l.piPieces) + ' pieces on the PI file (' + l.x.piecesPerUnit + ' per pack)' : l.x.piecesPerUnit + ' pieces per pack on the PI file'; }
+
   function rowHTML(l) {
     var x = l.x, r = l.r, unit = x.piecesPerUnit > 1 ? ' pcs' : '';
     var pill = r ? '<span class="pill st-' + r.status + '">' + C.esc({ runout: 'Will run out', order: 'Order now', ok: 'Enough stock', nodata: 'No sales data' }[r.status]) + '</span>' : '<span class="pill st-nodata">Not on the site</span>';
@@ -139,8 +144,8 @@
       '<td><b>' + C.esc(x.productName || x.item) + '</b><span class="bo-sub">' + C.esc(x.item) + (x.asinFixed ? ' · ASIN corrected' : '') + '</span>' + pill + '</td>' +
       '<td class="r">' + (r ? C.fmt(r.qty) : '–') + '</td>' +
       '<td class="r"><input class="qty-input" type="number" min="0" step="1" inputmode="numeric" data-bo="po" data-row="' + x.row + '" value="' + (l.po || '') + '" aria-label="PO quantity, ' + C.esc(x.productName || x.item) + '"></td>' +
-      '<td class="r"><input class="qty-input' + (B.piEdited[x.row] ? ' edited' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-bo="pi" data-row="' + x.row + '" value="' + (l.pi || '') + '" aria-label="PI quantity in ' + (unit ? 'pieces' : 'units') + '">' +
-        (unit ? '<span class="bo-sub">pieces (' + x.piecesPerUnit + ' per pack)</span>' : '') +
+      '<td class="r"><input class="qty-input' + (B.piEdited[x.row] ? ' edited' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-bo="pi" data-row="' + x.row + '" value="' + (l.pi || '') + '" aria-label="PI quantity in packs">' +
+        (unit ? '<span class="bo-sub" data-out="pcs">' + pcsNote(l) + '</span>' : '') +
         (l.fractional ? '<span class="bo-sub warn">PO isn\'t whole cartons</span>' : '') + '</td>' +
       '<td class="r" data-out="cartons">' + (l.pi ? round2(l.cartons) : '') + '</td>' +
       '<td class="r" data-out="cbm">' + (l.pi ? round2(l.cbm) : '') + '</td>' +
@@ -164,12 +169,12 @@
     $main.innerHTML =
       '<section class="day"><h1>Build order</h1>' +
         '<p class="lede">Turn the approved quantities into ' + C.esc(C.firstName(s)) + '\'s PO and a suggested PI. PO quantities are in our packs; ' +
-        'PI quantities are in the PI\'s units, rounded up to full cartons. Both downloads are ' + C.esc(C.firstName(s)) + '\'s own file, filled in.</p></section>' +
+        'PI qty is rounded up to full cartons. Everything here is in our packs; only the two downloads (' + C.esc(C.firstName(s)) + '\'s own file, filled in) are in her units, so a pack of 10 corner guards is 10 pieces there.</p></section>' +
       '<section class="panel bo-head">' +
         '<div class="bo-fields">' +
           '<label class="field">Supplier<select data-bo="supplier">' + withCat.map(function (k) { return '<option value="' + k + '"' + (k === B.supplier ? ' selected' : '') + '>' + C.esc(sup(k).name) + '</option>'; }).join('') + '</select></label>' +
           '<label class="field">PO number<input type="text" data-bo="poNo" value="' + C.esc(B.poNo) + '"></label>' +
-          '<label class="field">PI number (suggested)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '"></label>' +
+          '<label class="field">PI number (empty: Jenny gives it)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '" placeholder="leave empty"></label>' +
           '<label class="field">Date<input type="date" data-bo="date" value="' + B.date + '"></label>' +
         '</div>' +
         (B.openedDraft
@@ -208,6 +213,7 @@
       var piIn = tr.querySelector('[data-bo="pi"]');
       if (piIn && document.activeElement !== piIn) piIn.value = l.pi || '';
       tr.querySelector('[data-out="cartons"]').textContent = l.pi ? round2(l.cartons) : '';
+      var pcs = tr.querySelector('[data-out="pcs"]'); if (pcs) pcs.textContent = pcsNote(l);
       tr.querySelector('[data-out="cbm"]').textContent = l.pi ? round2(l.cbm) : '';
       tr.querySelector('[data-out="amount"]').textContent = l.pi ? '$' + C.fmt(l.amount) : '';
     });
@@ -222,7 +228,7 @@
   function savedLines() {
     return lines().filter(function (l) { return l.po > 0 || l.pi > 0; }).map(function (l) {
       return { row: l.x.row, asin: l.x.asin, productId: l.x.productId, name: l.x.productName || l.x.item, suggested: l.r ? l.r.qty : null,
-        po: l.po, poPieces: l.poPieces, pi: l.pi, piEdited: !!B.piEdited[l.x.row], cartons: round2(l.cartons), cbm: round2(l.cbm), amount: round2(l.amount) };
+        po: l.po, poPieces: l.poPieces, pi: l.pi, piPieces: l.piPieces, piEdited: !!B.piEdited[l.x.row], cartons: round2(l.cartons), cbm: round2(l.cbm), amount: round2(l.amount) };
     });
   }
 
@@ -264,15 +270,15 @@
       var values = {}, formulas = {};
       c.rows.forEach(function (x) {
         var l = lineFor(x);
-        values[c.cells.qty + x.row] = kind === 'po' ? (l.poPieces || null) : (l.pi || null);
+        values[c.cells.qty + x.row] = kind === 'po' ? (l.poPieces || null) : (l.piPieces || null);
         if (x.asinFixed) values[c.cells.asin + x.row] = x.asin;
       });
-      values[c.cells.number] = kind === 'po' ? B.poNo : B.piNo;
+      values[c.cells.number] = kind === 'po' ? B.poNo : (B.piNo || null);   // the PI number is Jenny's to give
       values[c.cells.date] = niceDate(B.date);
       if (kind === 'po') { values[c.cells.title] = 'PURCHASE ORDER'; values[c.cells.numberLabel] = 'PO No:'; }
       formulas[c.cells.qty + c.totalsRow] = 'SUM(' + c.cells.qty + c.firstRow + ':' + c.cells.qty + c.lastRow + ')';   // the template's total missed the last row
       var blob = await root.XlsxFill.fill(await res.arrayBuffer(), { values: values, formulas: formulas });
-      var name = C.firstName(sup(B.supplier)) + ' ' + (kind === 'po' ? 'PO ' + B.poNo : 'suggested PI ' + B.piNo) + ' ' + B.date + '.xlsx';
+      var name = C.firstName(sup(B.supplier)) + ' ' + (kind === 'po' ? 'PO ' + B.poNo : 'suggested PI' + (B.piNo ? ' ' + B.piNo : '')) + ' ' + B.date + '.xlsx';
       var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]+/g, '-');
       document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
       C.toast((kind === 'po' ? 'PO' : 'Suggested PI') + ' downloaded: ' + ls.length + ' lines');

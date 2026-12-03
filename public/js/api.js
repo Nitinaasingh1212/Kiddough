@@ -186,7 +186,10 @@
   // one readable line for her Status notes in "order tracking"
   function describe(o, patch, before) {
     var parts = [], E = root.ReorderEngine;
+    if (patch.ref && before.ref && patch.ref !== before.ref && /\d/.test(before.ref)) parts.push('PI number changed from ' + before.ref + ' to ' + patch.ref);
     if ('stage' in patch && patch.stage !== before.stage) parts.push('Stage: ' + stageName(o, patch.stage));
+    if (patch.completion && patch.completion !== before.completion) parts.push('Order completion ' + root.ReorderEngine.fmtDate(patch.completion));
+    if (patch.balanceDue && patch.balanceDue !== before.balanceDue) parts.push('Balance due by ' + root.ReorderEngine.fmtDate(patch.balanceDue));
     if (patch.eta && patch.eta !== before.eta) parts.push('Expected in Lucknow ' + E.fmtDate(patch.eta));
     if ('pending' in patch && patch.pending && patch.pending !== before.pending) parts.push('Next: ' + patch.pending);
     if (patch.docs) Object.keys(patch.docs).forEach(function (k) {
@@ -222,7 +225,7 @@
       var line = describe(o, patch, before);
       var fields = {};
       if ('stage' in patch) fields.stage = stageName(o, patch.stage);
-      ['eta', 'pending', 'docs', 'log'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
+      ['eta', 'pending', 'docs', 'log', 'completion', 'balanceDue', 'earlierRefs'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
       var payload = Object.assign(orderCtx(o), { fields: fields, line: line });
       if (patch.lines) {
         payload.lines = patch.lines.map(function (l) {

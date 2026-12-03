@@ -213,27 +213,33 @@ ROUTE = re.compile(r"\b(?:FOB|CIF|EXW)\b[^/|\n]*|\bFROM\b[^/|\n]*\bTO\b[^/|\n]*"
 def stage_proposal(text, category, kind, ref, order):
     stages, india = order_stages(ref, order)
     t = ROUTE.sub(" ", text).lower()        # "FOB NINGBO TO ICD PPG" is a route, not an arrival
-    rules = ([(("dispatched", "lr copy", "e-way bill", "eway bill"), 1, "dispatched"),
-              (("received", "unloaded"), 2, "received at the warehouse")] if india else
-             [(("advance paid", "advance received", "advance payment"), 1, "advance paid"),
-              (("goods ready", "goods are ready", "production finished", "order finished"), 2, "goods ready"),
-              (("balance paid", "balance payment", "remittance processed", "outward remittance"), 3, "payment from the bank"),
-              (("booking confirmed", "booked", "so released", "shipping order"), 4, "booking"),
-              (("sailed", "departed", "on board", "loaded on vessel"), 5, "sailed"),
-              (("arrival notice", "arrived at mundra", "arrived at nhava", "vessel arrived", "arrived"), 6, "arrived at the port"),
-              (("arrived at icd", "reached icd", "arrived icd", "railed out to icd", "reached ppg", "arrived at ppg"), 7, "at the ICD"),
-              (("received", "unloaded", "truck unloaded"), 8, "received in Lucknow")])
+    # by stage name, so adding a stage to data.js never shifts these
+    rules = ([(("dispatched", "lr copy", "e-way bill", "eway bill"), "Dispatched", "dispatched"),
+              (("received", "unloaded"), "In Lucknow", "received at the warehouse")] if india else
+             [(("1st request letter", "first request letter"), "1st request letter", "request letter for the advance"),
+              (("advance paid", "advance received", "advance payment"), "Advance paid", "advance paid"),
+              (("goods ready", "goods are ready", "production finished", "order finished"), "Goods ready", "goods ready"),
+              (("2nd request letter", "second request letter"), "2nd request letter", "request letter for the balance"),
+              (("balance paid", "balance payment", "remittance processed", "outward remittance"), "Balance paid", "payment from the bank"),
+              (("booking confirmed", "booked", "so released", "shipping order"), "Booked", "booking"),
+              (("sailed", "departed", "on board", "loaded on vessel"), "Sailed", "sailed"),
+              (("arrival notice", "arrived at mundra", "arrived at nhava", "vessel arrived", "arrived"), "At Indian port", "arrived at the port"),
+              (("arrived at icd", "reached icd", "arrived icd", "railed out to icd", "reached ppg", "arrived at ppg"), "At ICD PPG", "at the ICD"),
+              (("received", "unloaded", "truck unloaded"), "In Lucknow", "received in Lucknow")])
     best = None
-    for words, stage, why in rules:
-        if stage == 8 and kind != "warehouse" and category != "inventory":
+    for words, name, why in rules:
+        if name not in stages:
             continue
-        if stage == 3 and category != "payment":
+        stage = stages.index(name)
+        if name == "In Lucknow" and kind != "warehouse" and category != "inventory":
+            continue
+        if name == "Balance paid" and category != "payment":
             continue
         hit = next((w for w in words if w in t), None)
         if hit and (best is None or stage > best[0]):
             best = (stage, f"'{hit}' ({why})")
     if best and best[0] > order.get("stage", -1):
-        return {"kind": "stage", "stage": best[0], "by": "rule", "why": best[1] + f" → {stages[best[0]]}"}
+        return {"kind": "stage", "stage": best[0], "stageName": stages[best[0]], "by": "rule", "why": best[1] + f" → {stages[best[0]]}"}
     return None
 
 
@@ -283,6 +289,10 @@ def propose(text, subject, files, category, kind, ref, refinfo, received):
         if sp:
             out.append(sp)
         out += doc_proposals(subject, files, order)
+        for label, port, d, txt in facts:             # "ready on 9 Dec", "completion by 7 Dec": when the goods will be ready
+            if label in ("Ready", "Completion") and d.isoformat() != order.get("completion"):
+                out.append({"kind": "completion", "date": d.isoformat(), "by": "rule", "why": txt})
+                break
         for label, port, d, txt in facts:
             if label == "ETA":
                 eta = d if port == "Lucknow" else d + timedelta(days=PORT_TO_LUCKNOW_DAYS)

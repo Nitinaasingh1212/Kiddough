@@ -327,6 +327,9 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .bo-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .bo-table td, .bo-table th { vertical-align: top; }
 .bo-table .r { text-align: right; }
+.pi-upload { display: grid; gap: 10px; }
+.pi-upload .check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.pi-upload .table tr.diff td { background: var(--amber-soft); }
 .bo-table .bo-split td { background: #F0F2F5; color: var(--ink-2); font-weight: 600; font-size: 13px; }
 .bo-table tr:not(.on) td { color: var(--muted); }
 .bo-table .qty-input { width: 96px; text-align: right; }
