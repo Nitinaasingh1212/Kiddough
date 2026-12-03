@@ -1,0 +1,69 @@
+# Mail pipeline
+
+Reads the ops mailbox, saves attachments, and sorts each mail with plain rules (no AI): which supplier, forwarder, bank, courier or Amazon it is from, what it is about, which order, PI, AWB or Amazon order it belongs to, and what the reorder desk could update from it.
+
+**It only reads the mailbox.** Folders are opened read-only and mails are fetched without marking them read. `inbox.py` also refuses every IMAP command that could change anything (marking, moving, labelling, deleting, drafts). Nothing is sent.
+
+## Run it
+
+Settings come from `.env` in the project folder: `MAIL_ADDRESS`, and the app password as `MAIL_PASSWORD` (or `GMAIL_APP_PASSWORD`).
+
+```
+py run.py --folders           # folders and how many mails each holds
+py run.py                     # last 30 days of INBOX, skipping Gmail's Promotions and Social
+py run.py --days 90           # a longer window; mails already fetched are skipped
+py run.py --reclassify        # run the rules again after changing rules.py
+py test_rules.py              # checks the rules and the read-only guard, without the mailbox
+```
+
+## Putting mails on the website and updating orders: `sync.py`
+
+```
+py run.py                 # fetch new mail (read-only)
+py sync.py                # dry run: what it would write
+py sync.py --apply        # write: mails into the sheet's "Desk mails" tab, and the automatic order updates
+```
+
+`sync.py` needs `SHEET_URL` and `SHEET_TOKEN` (the same values as the Cloudflare Worker's secrets) in `.env`, and the Code.gs with Desk mails support deployed. The website's Mails screen then shows these mails to every desk user; handled, accepted and rejected are saved in the sheet.
+
+Who moves an order on:
+
+| Step | Updated by |
+|---|---|
+| PI confirmed, advance paid, goods ready, balance paid | The desk, on the website (these come by call or WhatsApp). A bank mail only proposes "Balance paid". |
+| Booked, Sailed, At Indian port, At ICD (China); Dispatched (India) | **Automatically** from the forwarder's mail, only forwards, never back |
+| Documents (telex, packing list, BOE, insurance, e-way bill) | **Automatically** when the mail has the document attached |
+| Dated history lines ("ETD 7 Dec", "Arrived Mundra 23 Nov") | **Automatically** |
+| Expected in Lucknow | **Automatically** from a forwarder's ETA; proposed from anyone else |
+| New order from a PI, In Lucknow (needs the count) | The desk accepts on the Mails screen |
+
+Automatic changes are written exactly like a desk change (Desk orders tab, a dated line ending "(from mail)" in order tracking, every cell in the Desk log under "mail") and the mail shows "Applied automatically from this mail". Only mails from the last 7 days are applied (`--auto-days`). If the desk moved the order since the mail was read, nothing is written. Each change is applied once: `mail.db` remembers it.
+
+Run `py run.py && py sync.py --apply` every 15 minutes (Task Scheduler on Windows, cron on the VPS) to keep it current.
+
+## What it writes (all on this computer, all git-ignored)
+
+| File | Holds |
+|---|---|
+| `mail.db` | Every mail fetched, its attachments and how it was classified. A mail is never fetched twice. |
+| `attachments/YYYY-MM/` | The attachment files. Text from PDFs and Excel files is also kept in `mail.db`. |
+| `out/mails.csv` | One row per mail, to open in Excel. |
+| `out/mails.json` | The relevant mails in the shape the website's Mails screen uses. |
+
+## Files
+
+| File | Does |
+|---|---|
+| `inbox.py` | Read-only IMAP: log in, list folders, search, fetch. |
+| `store.py` | The SQLite tables. |
+| `rules.py` | The classification rules. Suppliers, open orders and stages come from `public/js/data.js`. |
+| `run.py` | Fetch → save attachments → read PDF and Excel text → classify → report. |
+| `sync.py` | Mails into the sheet for the website, and the automatic order updates. |
+| `senders.local.json` | Optional: tie sender addresses to a supplier or forwarder, e.g. `{"@dpworldwidelogistics.com": {"kind": "forwarder", "name": "DP Worldwide"}}`. |
+
+## Status of each mail
+
+- **proposal**: linked to an order or number, and the rules found something to update (stage, ETA, document, history line, new order, return).
+- **filed**: linked to an order or number, nothing to update.
+- **needs review**: about the desk's work but no order, PI, AWB or Amazon number was found, or a PI number isn't in order tracking, or two PI numbers disagree.
+- **ignored**: not about suppliers, shipping, payments, stock, deliveries or returns.

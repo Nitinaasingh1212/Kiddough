@@ -10,3 +10,5 @@ __pycache__/
 mail-pipeline/attachments/
 *.sqlite
 *.db
+mail-pipeline/out/
+mail-pipeline/*.local.json
