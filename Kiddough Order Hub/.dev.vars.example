@@ -1,0 +1,19 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+# In production set each with: npx wrangler secret put <NAME>
+
+# Extra secret mixed into every PIN hash (any long random string).
+PIN_PEPPER=change-me-to-a-long-random-string
+
+# One-time token required to create the first admin user on a fresh database.
+SETUP_TOKEN=change-me
+
+# Only when SECRETS_BACKEND=cloudflare (lets the admin endpoint store channel credentials as Worker secrets).
+# Token needs "Workers Scripts: Edit" on this account.
+# CF_API_TOKEN=
+# CF_ACCOUNT_ID=
+# CF_WORKER_NAME=kiddough-order-hub
+
+# Channel credentials are stored as secrets named CH_<accountId>_<FIELD>, e.g.
+# CH_1_LWA_CLIENT_ID=...
+# CH_1_LWA_CLIENT_SECRET=...
+# CH_1_REFRESH_TOKEN=...

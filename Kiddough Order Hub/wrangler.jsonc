@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kiddough-order-hub",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/webhooks/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "order-hub",
+      // Replace with the id printed by `wrangler d1 create order-hub` before the first remote deploy.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "order-hub-files" }],
+  "triggers": {
+    // */10 channel sync (Phase 2) · */30 tracking sync (Phase 7) · 03:30 UTC = 09:00 IST daily health check + summary
+    "crons": ["*/10 * * * *", "*/30 * * * *", "30 3 * * *"]
+  },
+  "vars": {
+    "APP_ENV": "development",
+    "SECRETS_BACKEND": "manual"
+  },
+  "observability": { "enabled": true }
+}

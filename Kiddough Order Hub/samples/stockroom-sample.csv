@@ -1,0 +1,9 @@
+SKU,Product Name,EAN,HSN,GST %,Weight (g),Length,Breadth,Height,Components,Spare Part,Cost
+LOCK-WHITE-LOOSE,Safety lock - white (loose piece),,39269099,18,12,6,2,1,,no,9.50
+LOCK-GREY-LOOSE,Safety lock - grey (loose piece),,39269099,18,12,6,2,1,,no,9.50
+LOCK-BROWN-LOOSE,Safety lock - brown (loose piece),,39269099,18,12,6,2,1,,no,9.50
+LOCK-BEIGE-LOOSE,Safety lock - beige (loose piece),,39269099,18,12,6,2,1,,no,9.50
+LOCK-WHITE-P10,Baby safety locks - white - pack of 10,8901234567890,39269099,18,180,18,12,4,LOCK-WHITE-LOOSE x10,no,
+LOCK-GREY-P6,Baby safety locks - grey - pack of 6,8901234567906,39269099,18,110,14,10,4,LOCK-GREY-LOOSE x6,no,
+LOCK-MIX-WG8,Baby safety locks - 4 white + 4 grey,8901234567913,39269099,18,150,16,12,4,LOCK-WHITE-LOOSE x4 + LOCK-GREY-LOOSE x4,no,
+SPARE-LOCK-KEY,Spare magnetic key,,39269099,18,20,8,4,1,,yes,25
