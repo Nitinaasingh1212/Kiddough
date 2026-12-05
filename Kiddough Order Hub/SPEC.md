@@ -45,7 +45,7 @@ Work in the phases in Section 27. **Phases 1–4 deliver the primary goal end to
 - Frontend: React + Vite + TypeScript + Tailwind, served as Worker static assets; mobile-first
 - PDFs: `pdf-lib` (merge labels, generate invoices); thermal 4×6 for labels, A4 for invoices and picklists
 - Barcodes: USB scanners (keyboard-wedge input) plus phone camera scanning (`BarcodeDetector`, with a ZXing fallback); Code128 labels for SKUs, bins and packs
-- Secrets via `wrangler secret`; provide a `.dev.vars.example`
+- Secrets via `wrangler secret`; provide a `.dev.vars.example`. Channel credentials entered in the UI are stored AES-GCM encrypted in D1 with the master key `CHANNEL_SECRETS_KEY` (see `CHANNELS_SPEC.md` 6.3)
 - Location: a new folder `order-hub/` in the existing repo, separate from the reorder desk app
 - Assume the Workers Paid plan
 
@@ -139,16 +139,32 @@ The UI only shows the actions the relevant adapter supports. For anything unsupp
 ### 5.5 Stock ledger
 All stock changes go through one append-only `stock_movements` ledger. Current stock is derived from it and cached per SKU, bin and batch. Never update stock without a movement row.
 
+### 5.6 IDs and external references
+- **Internal IDs**: every row gets our own immutable primary key, a **ULID** stored as TEXT (time-sortable). External IDs are never primary keys and never used as foreign keys between our tables.
+- **External IDs are always TEXT**, stored exactly as received: no numeric conversion, and no stripping of prefixes or leading zeros.
+- One **`external_refs`** table maps our entities to every external system: (`entity_type`, `entity_id`, `system`, `account_id`, `id_type`, `external_id`, `is_current`, `valid_from`, `valid_to`).
+  - `entity_type`: order, order_item, shipment, package, return, invoice, settlement, listing, master_sku, purchase_order
+  - `system`: amazon, flipkart, shopify, meesho, firstcry, shiprocket, delhivery, gsp, base, bridge
+  - `account_id`: the channel or courier account. External IDs are only unique **within one account**; for example, Shopify order #1001 can exist in two stores.
+  - `id_type`, for example: `amazon_order_id`, `flipkart_order_id`, `flipkart_order_item_id`, `flipkart_shipment_id`, `shopify_order_gid`, `shopify_order_name`, `meesho_order_id`, `meesho_sub_order_id`, `easy_ship_package_id`, `shiprocket_order_id`, `shiprocket_shipment_id`, `awb`, `irn`, `asin`, `fsn`, `flipkart_listing_id`, `shopify_variant_id`, `shopify_inventory_item_id`
+  - A partial unique index on (`system`, `account_id`, `id_type`, `external_id`) where `is_current = 1`
+- **Keep history**: when an external ID changes (AWB reassigned, Flipkart shipment re-split, label regenerated), set the old row's `is_current = 0` and `valid_to`; never delete it, so late webhooks and tracking events still resolve to the right entity.
+- **System IDs and human-readable IDs are separate `id_type`s** (e.g. the Shopify GID and "#1042"). API calls use system IDs; the search box matches every type.
+- **Idempotent upsert ingestion**: look up (`system`, `account_id`, `id_type`, `external_id`) → update the existing entity or create a new one, in one transaction. Duplicate webhooks, retries, re-imports and bridge re-reads must never create a second order. If two upserts race, the unique index rejects one; catch the conflict, re-read, then update.
+- **Fast filters**: `orders.channel_account_id + channel_order_id` stays as a unique, denormalized copy of the order's primary ref for list queries; `external_refs` is the source of truth.
+- **Our own readable number**: every order also gets an internal order number `KD-YYMM-#####` (sequential per month), shown everywhere and printed on picklists, separate from the ULID.
+
 ## 6. Integration and one-platform approval (the core)
 
 ### 6.1 Connecting channel accounts
+- **The full screen-by-screen design (Settings → Channels list, Add Channel gallery, sequential connectors, channel detail tabs, Imports & Exports, encrypted credential storage) is in `CHANNELS_SPEC.md`. Where the two files differ, `CHANNELS_SPEC.md` wins for channel setup.**
 - An **Integrations → Add account** wizard per platform: step-by-step instructions for getting credentials, fields for them (stored as Worker secrets via an admin-only endpoint; never echoed back), a "Test connection" button, and a choice of tier (API / bridge / import).
 - Multiple accounts per platform are supported; every order belongs to exactly one channel account.
 - A daily **health check** per account. If credentials fail, expire or need renewal (e.g. SP-API authorization renewal, a changed panel password), show a red banner on every page and email admins.
 
 ### 6.2 Order intake
 - All five channels feed the same `orders` table via their adapter (API, bridge or import).
-- Unified, normalized order with the raw payload kept.
+- Unified, normalized order with the raw payload kept. Ingestion is an idempotent upsert keyed on `external_refs` (Section 5.6).
 - Unmapped channel SKU → order flagged "SKU not mapped" and blocked from approval; mapping can be done inline from the order row and applies to all future orders.
 
 ### 6.3 Listing sync and SKU mapping
@@ -364,12 +380,14 @@ Tax rules are configurable, not hard-coded; show me (and our accountant) the set
 
 ## 16. Data model (D1)
 
-Add indexes for every lookup and filter used by the UI. Money is stored as integer paise. Timestamps are UTC ISO strings, displayed in IST.
+Add indexes for every lookup and filter used by the UI. Money is stored as integer paise. Timestamps are UTC ISO strings, displayed in IST. Every primary key `id` is a ULID (TEXT) generated by us; every external ID column is TEXT (Section 5.6).
 
 - `users` (id, name, pin_hash, role, active, failed_attempts, locked_until, sound_alerts)
 - `roles_permissions` (role, permission)
 - `channel_accounts` (id, platform, display_name, tier `api|bridge|import`, enabled, dry_run, sync_cursor, last_sync_at, last_sync_status, last_error, health_status, health_checked_at, pickup_cutoff_time, panel_url)
 - `webhook_events` (id, channel_account_id, event_id, received_at, payload_hash, processed_at, error), unique (channel_account_id, event_id)
+- `external_refs` (id, entity_type, entity_id, system, account_id, id_type, external_id, is_current, valid_from, valid_to), partial unique (system, account_id, id_type, external_id) where is_current = 1, index (entity_type, entity_id)
+- `sequences` (name, period, last_value): for `KD-YYMM-#####` order numbers and invoice series
 - `couriers` (id, code, display_name, enabled, dry_run, settings_json) and `courier_rules` (id, priority, conditions_json, courier_id)
 - `master_skus` (sku PK, name, barcode, hsn, gst_rate, weight_g, length_cm, breadth_cm, height_cm, is_kit, is_spare_part, batch_tracked, reorder_point, avg_cost_paise, active)
 - `kit_components` (kit_sku, component_sku, qty)
@@ -379,7 +397,7 @@ Add indexes for every lookup and filter used by the UI. Money is stored as integ
 - `batches` (id, master_sku, batch_no, mfg_date, expiry_date)
 - `stock_movements` (id, master_sku, location_id, bin_id, batch_id, qty_delta, unit_cost_paise, reason `sale|cancel_release|return_restock|grn|putaway|bin_transfer|transfer_out|transfer_in|kit_assembly|kit_breakup|adjustment|damaged`, ref_type, ref_id, created_by, created_at)
 - `stock_levels` (master_sku, location_id, bin_id, batch_id, on_hand, reserved): a derived cache
-- `orders` (id, channel_account_id, channel_order_id, order_type `marketplace|b2b|spare_part|manual`, order_date, dispatch_by, fulfillment_type, payment_mode `COD|PREPAID`, status, channel_status, hold_reasons_json, approved_by, approved_at, approval_job_id, locked_by_job, buyer_name, buyer_phone, buyer_gstin, ship_address_json, ship_state, ship_pincode, total_paise, spare_part_decision `free|paid|null`, original_order_id, raw_json, delivered_at, pii_purged_at, created_at, updated_at), unique (channel_account_id, channel_order_id)
+- `orders` (id, order_number `KD-YYMM-#####`, channel_account_id, channel_order_id (system ID, denormalized from external_refs), channel_order_number (customer-facing, e.g. Shopify "#1042"), order_type `marketplace|b2b|spare_part|manual`, order_date, dispatch_by, fulfillment_type, payment_mode `COD|PREPAID`, status, channel_status, hold_reasons_json, approved_by, approved_at, approval_job_id, locked_by_job, buyer_name, buyer_phone, buyer_gstin, ship_address_json, ship_state, ship_pincode, total_paise, spare_part_decision `free|paid|null`, original_order_id, raw_json, delivered_at, pii_purged_at, created_at, updated_at), unique (channel_account_id, channel_order_id)
 - `order_items` (id, order_id, channel_item_id, channel_sku, master_sku nullable, qty, unit_price_paise, tax_paise, status)
 - `order_events` (id, order_id, source `poll|webhook|bridge|import|user|job`, old_status, new_status, details_json, created_at)
 - `approval_rules` (id, name, priority, enabled, conditions_json, schedule_json, created_by, updated_at)
@@ -477,7 +495,7 @@ On the pack screen, record a short video per order with the phone camera (MediaR
 
 ## 26. Testing
 
-- Unit tests: status mappings (per platform, tier, courier), SKU/kit resolution, kit availability, approval checks and rules, idempotency, tax calculation (intra/inter-state, credit notes), courier rules, reconciliation matching, ledger consistency.
+- Unit tests: external-ref upserts (duplicate webhooks, retries, re-imports, AWB reassignment, the same Shopify order number in two stores, concurrent upserts), status mappings (per platform, tier, courier), SKU/kit resolution, kit availability, approval checks and rules, idempotency, tax calculation (intra/inter-state, credit notes), courier rules, reconciliation matching, ledger consistency.
 - Integration tests with mocked external APIs for every adapter, including failure cases (429, timeouts, partial success).
 - Contract tests from saved real responses (sanitized) once each channel is connected.
 - A seed script with realistic sample data: five channels, loose-piece repacking, mixed packs, COD and prepaid, holds, returns.

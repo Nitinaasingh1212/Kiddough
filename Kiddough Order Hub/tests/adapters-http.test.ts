@@ -5,6 +5,7 @@ import { fetchAmazonOrders } from '../src/worker/integrations/amazon';
 import { fetchFlipkartShipments } from '../src/worker/integrations/flipkart';
 import type { AccountRow } from '../src/worker/integrations/health';
 import type { Env } from '../src/worker/env';
+import { createTestDb } from './d1-shim';
 
 type Call = { url: string; method: string; body?: string; headers: Record<string, string> };
 function mockFetch(handler: (c: Call) => { status?: number; json: unknown }) {
@@ -19,7 +20,8 @@ function mockFetch(handler: (c: Call) => { status?: number; json: unknown }) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-const env = (id: number, s: Record<string, string>) => Object.fromEntries(Object.entries(s).map(([k, v]) => [`CH_${id}_${k}`, v])) as unknown as Env;
+// Credentials come from Worker secrets here; the (empty) D1 is consulted first, as in production.
+const env = (id: number, s: Record<string, string>) => ({ DB: createTestDb().db, ...Object.fromEntries(Object.entries(s).map(([k, v]) => [`CH_${id}_${k}`, v])) }) as unknown as Env;
 
 describe('Amazon searchOrders calls', () => {
   const account: AccountRow = { id: 11, platform: 'amazon', tier: 'api', display_name: 'A', enabled: 1, settings_json: '{}' };
@@ -67,7 +69,7 @@ describe('Amazon searchOrders calls', () => {
 
   it('reports missing credentials without calling Amazon', async () => {
     const calls = mockFetch(() => ({ json: {} }));
-    await expect(fetchAmazonOrders({} as Env, account, { after: 'x' })).rejects.toThrow(/NOT_CONFIGURED/);
+    await expect(fetchAmazonOrders(env(account.id, {}), account, { after: 'x' })).rejects.toThrow(/NOT_CONFIGURED/);
     expect(calls).toHaveLength(0);
   });
 

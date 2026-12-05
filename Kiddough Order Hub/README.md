@@ -6,6 +6,10 @@ The full specification is in [SPEC.md](SPEC.md). The build goes phase by phase (
 **Status: Phase 1 (Foundation) is built. Phase 2 is in progress: Amazon + Flipkart order intake is built**
 (the unified Orders page, SKU-mapping flags and coverage, SLA banners). Still to come in Phase 2: Shopify intake, Meesho/FirstCry order import, listing sync, push notifications.
 
+**Channels module** ([CHANNELS_SPEC.md](CHANNELS_SPEC.md), plan in [NEXT_STEPS.md](NEXT_STEPS.md)): Steps 1–2 are done.
+`migrations/0002_channels.sql` adds channel codes, connectors, location → facility maps, health checks and sync stats.
+Channel credentials saved from the UI are now stored **encrypted in D1** (see Channel credentials). The new Channels screens come in Steps 3–4.
+
 ## Stack
 
 Cloudflare Workers + Hono · D1 · R2 · Cron Triggers · React + Vite 7 + Tailwind 4 (served as Worker static assets).
@@ -18,7 +22,7 @@ Cloudflare Workers + Hono · D1 · R2 · Cron Triggers · React + Vite 7 + Tailw
 
 ```bash
 npm install                      # if npm asks, approve install scripts for esbuild and workerd
-cp .dev.vars.example .dev.vars   # then set PIN_PEPPER (long random) and SETUP_TOKEN
+cp .dev.vars.example .dev.vars   # then set PIN_PEPPER (long random), SETUP_TOKEN and CHANNEL_SECRETS_KEY (openssl rand -base64 32)
 npm run db:migrate:local         # creates the local D1 database
 npm run dev -- --port 5180       # app + API on http://localhost:5180
 ```
@@ -30,12 +34,13 @@ After that, staff log in with **name + PIN**. Five wrong PINs lock the user for 
 
 | Command | What it does |
 |---|---|
-| `npm test` | Unit tests (import parsing/validation, PIN hashing, permissions, settings, platforms, order status mapping, Amazon/Flipkart normalizers and their HTTP calls against a mocked fetch) |
+| `npm test` | Unit tests (import parsing/validation, migrations applied to SQLite with existing data, credential encryption + "no secret leaves the server" route tests, PIN hashing, permissions, settings, platforms, order status mapping, Amazon/Flipkart normalizers and their HTTP calls against a mocked fetch) |
 | `npm run smoke -- http://localhost:5180 <SETUP_TOKEN>` | Phase 1 acceptance checks against a running dev server (**creates test data**: use a fresh local DB) |
 | `npm run typecheck` | TypeScript, worker + web |
 | `npm run build` | Production build into `dist/` |
 
 To reset local data, stop the dev server, delete `.wrangler/state`, then run `npm run db:migrate:local`.
+After pulling a new migration, run `npm run db:migrate:local` again: migrations are additive and keep existing data.
 
 ## Deploy (Workers Paid plan)
 
@@ -44,6 +49,7 @@ npx wrangler d1 create order-hub         # put the printed database_id into wran
 npx wrangler r2 bucket create order-hub-files
 npx wrangler secret put PIN_PEPPER
 npx wrangler secret put SETUP_TOKEN
+npx wrangler secret put CHANNEL_SECRETS_KEY   # openssl rand -base64 32; keep a copy in your password manager
 npm run db:migrate:remote
 npm run deploy
 ```
@@ -52,14 +58,27 @@ Change `APP_ENV` in `wrangler.jsonc` `vars` to `production` for the deployed Wor
 
 ## Channel credentials
 
-Credentials are stored **only as Worker secrets** named `CH_<accountId>_<FIELD>`, never in D1 and never sent to the browser.
-Integrations → Add account explains the steps for each platform. Two ways to store secrets:
+Credentials are never sent to the browser, logged or written to the audit log (only the field names are).
+Integrations → Add account explains the steps for each platform. When reading a credential, Order Hub uses the value
+stored in D1 first, then the Worker secret `CH_<accountId>_<FIELD>`, so accounts set up with Worker secrets keep working.
+`SECRETS_BACKEND` (in `wrangler.jsonc` `vars`) decides where **Save credentials** puts new values:
 
-- **`SECRETS_BACKEND=manual`** (default): the account page lists the `npx wrangler secret put CH_…` commands to run.
+- **`d1`** (default): an admin types the credentials on the account page; they are stored AES-256-GCM encrypted in
+  `channel_connectors` with the master key `CHANNEL_SECRETS_KEY` (a Worker secret, 32 random bytes, base64:
+  `openssl rand -base64 32`). Each save uses a fresh IV, and the ciphertext is tied to its account and connector, so a row
+  copied elsewhere will not decrypt. A blank field keeps the current value. Error messages from the channel APIs are
+  scrubbed of credential values before they are shown or stored. **If the key is lost, the saved credentials cannot be
+  recovered**: set a new key and re-enter them.
+- **`manual`**: the account page lists the `npx wrangler secret put CH_…` commands to run.
   For local dev, add the same names to `.dev.vars` and restart. You can **test typed credentials before storing them**.
-- **`SECRETS_BACKEND=cloudflare`**: an admin saves credentials from the UI, and the Worker writes them through the Cloudflare API.
+- **`cloudflare`**: an admin saves credentials from the UI, and the Worker writes them through the Cloudflare API.
   This needs the `CF_API_TOKEN` (Workers Scripts: Edit), `CF_ACCOUNT_ID` and `CF_WORKER_NAME` secrets.
   It is convenient, but a token that can edit the Worker then lives inside the Worker, so decide deliberately.
+
+**Rotating the key** (`d1` backend): run `node scripts/rotate-channel-key.mjs <current version>`. It prints a new key and
+the steps: keep the old key as `CHANNEL_SECRETS_KEY_V<old>`, install the new `CHANNEL_SECRETS_KEY`, bump
+`CHANNEL_SECRETS_KEY_VERSION`, deploy, then call `POST /api/integrations/secrets/rotate` as an admin (re-encrypts every
+row inside the Worker; safe to re-run) and finally delete the old key.
 
 What "Test connection" checks (read-only, safe in dry run):
 
@@ -121,6 +140,7 @@ preview with row-level errors → import (all rows, or valid rows only). The ori
 
 ```
 migrations/0001_init.sql   full D1 schema (SPEC §16) + seed roles/locations
+migrations/0002_channels.sql channel codes/sources, connectors, location map, health checks, sync stats, facility columns on locations
 src/shared/                platform definitions, settings schema (used by worker and web)
 src/worker/                Hono API: auth, users, settings, catalog, import, integrations, alerts, audit
 src/worker/integrations/   adapter contracts (SPEC 5.1), secrets backend, health checks, Amazon + Flipkart order adapters
@@ -128,4 +148,5 @@ src/worker/orders/         status mapping, idempotent order upsert, sync engine
 src/web/                   React app
 tests/                     vitest unit tests
 scripts/smoke.mjs          Phase 1 acceptance checks
+scripts/rotate-channel-key.mjs  new CHANNEL_SECRETS_KEY + rotation steps
 ```

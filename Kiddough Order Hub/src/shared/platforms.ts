@@ -1,5 +1,5 @@
 // Platform definitions used by the "Add account" wizard (Section 6.1) on both server and client.
-// Credential fields are stored as Worker secrets named CH_<accountId>_<KEY>; never in D1, never echoed back.
+// Credential fields are stored encrypted in D1 (channel_connectors) or as Worker secrets CH_<accountId>_<KEY>; never echoed back.
 // Setting fields are non-secret and live in channel_accounts.settings_json.
 
 export type Platform = 'amazon' | 'flipkart' | 'shopify' | 'meesho' | 'firstcry';

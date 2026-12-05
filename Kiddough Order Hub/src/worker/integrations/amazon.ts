@@ -12,7 +12,7 @@ import { parseJson } from '../lib/util';
 import { mapAmazonStatus } from '../orders/status';
 import { AMAZON_EU_ENDPOINT, AMAZON_IN_MARKETPLACE, type AccountRow } from './health';
 import { cachedToken, ChannelApiError, credKey, dropToken, errText, fetchRetry, toIso, toPaise } from './http';
-import { readSecret } from './secrets';
+import { getCredentials } from './secrets';
 import type { NormalizedOrder, NormalizedOrderItem } from './types';
 
 const API = '/orders/2026-01-01/orders';
@@ -111,9 +111,7 @@ export function amazonIncludedData(settings: Record<string, unknown>): string[] 
 }
 
 async function accessToken(env: Env, account: AccountRow): Promise<string> {
-  const clientId = readSecret(env, account.id, 'LWA_CLIENT_ID');
-  const clientSecret = readSecret(env, account.id, 'LWA_CLIENT_SECRET');
-  const refreshToken = readSecret(env, account.id, 'REFRESH_TOKEN');
+  const { LWA_CLIENT_ID: clientId, LWA_CLIENT_SECRET: clientSecret, REFRESH_TOKEN: refreshToken } = await getCredentials(env, account.id, ['LWA_CLIENT_ID', 'LWA_CLIENT_SECRET', 'REFRESH_TOKEN']);
   if (!clientId || !clientSecret || !refreshToken) throw new ChannelApiError('NOT_CONFIGURED: LWA client id, secret and refresh token are not set', 0, false);
   return cachedToken(`amz:${account.id}:${await credKey(clientId, clientSecret, refreshToken)}`, async () => {
     const res = await fetchRetry(

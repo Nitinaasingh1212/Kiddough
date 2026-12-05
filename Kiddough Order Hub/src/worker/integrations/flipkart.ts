@@ -15,7 +15,7 @@ import { parseJson } from '../lib/util';
 import { combineItemStatuses, mapFlipkartShipmentStatus, mapFlipkartStatus } from '../orders/status';
 import { flipkartBase, type AccountRow } from './health';
 import { cachedToken, ChannelApiError, credKey, dropToken, errText, fetchRetry, toIso, toPaise } from './http';
-import { readSecret } from './secrets';
+import { getCredentials } from './secrets';
 import type { NormalizedOrder, NormalizedOrderItem, NormalizedShipment } from './types';
 
 export const PRE_DISPATCH_STATES = ['APPROVED', 'PACKING_IN_PROGRESS', 'PACKED', 'FORM_FAILED', 'READY_TO_DISPATCH'];
@@ -146,8 +146,7 @@ export function normalizeFlipkartShipments(shipments: FkShipment[], previous: Ma
 }
 
 async function accessToken(env: Env, account: AccountRow, settings: Record<string, unknown>): Promise<string> {
-  const appId = readSecret(env, account.id, 'APP_ID');
-  const secret = readSecret(env, account.id, 'APP_SECRET');
+  const { APP_ID: appId, APP_SECRET: secret } = await getCredentials(env, account.id, ['APP_ID', 'APP_SECRET']);
   if (!appId || !secret) throw new ChannelApiError('NOT_CONFIGURED: Application ID and secret are not set', 0, false);
   return cachedToken(`fk:${account.id}:${await credKey(appId, secret, String(!!settings.sandbox))}`, async () => {
     const res = await fetchRetry(

@@ -7,10 +7,10 @@
 //  - Shopify Admin GraphQL + client-credentials grant for Dev Dashboard apps: https://shopify.dev/docs/api/admin-graphql
 
 import type { Env } from '../env';
-import type { IntegrationTier, Platform } from '../../shared/platforms';
+import { type IntegrationTier, type Platform, tierDef } from '../../shared/platforms';
 import { parseJson } from '../lib/util';
 import { getSetting } from '../routes/settings';
-import { readSecret } from './secrets';
+import { getCredentials, redactCredentials } from './secrets';
 import type { HealthStatus } from './types';
 
 export const AMAZON_IN_MARKETPLACE = 'A21TJRUUN4KGV';
@@ -26,7 +26,7 @@ export interface AccountRow {
   settings_json: string;
 }
 
-/** Credentials typed into the wizard can be tested before they are stored; otherwise Worker secrets are used. */
+/** Credentials typed into the wizard can be tested before they are stored; otherwise the stored ones (D1, then Worker secrets) are used. */
 export type CredentialOverride = Record<string, string>;
 
 const ok = (message: string, details?: Record<string, unknown>): HealthStatus => ({ status: 'healthy', message, details, checkedAt: new Date().toISOString() });
@@ -40,8 +40,15 @@ async function errText(res: Response): Promise<string> {
 }
 
 export async function checkHealth(env: Env, account: AccountRow, override: CredentialOverride = {}, settingsOverride?: Record<string, unknown>): Promise<HealthStatus> {
+  const stored: Record<string, string> = {};
+  const h = await checkHealthRaw(env, account, override, stored, settingsOverride);
+  // Never let a credential (typed or stored) travel on in a message.
+  return { ...h, message: redactCredentials(h.message, [...Object.values(override), ...Object.values(stored)]) };
+}
+
+async function checkHealthRaw(env: Env, account: AccountRow, override: CredentialOverride, stored: Record<string, string>, settingsOverride?: Record<string, unknown>): Promise<HealthStatus> {
   const settings = settingsOverride ?? parseJson<Record<string, unknown>>(account.settings_json, {});
-  const cred = (key: string) => (override[key]?.trim() ? override[key].trim() : readSecret(env, account.id, key));
+  const cred = (key: string) => (override[key]?.trim() ? override[key].trim() : stored[key]);
 
   if (account.tier === 'import') return ok('File import tier: no connection needed. Upload panel exports in Import.');
   if (account.tier === 'bridge') {
@@ -49,6 +56,8 @@ export async function checkHealth(env: Env, account: AccountRow, override: Crede
   }
 
   try {
+    const keys = (tierDef(account.platform, account.tier)?.credentials ?? []).map((f) => f.key);
+    Object.assign(stored, await getCredentials(env, account.id, keys));
     switch (account.platform) {
       case 'amazon':
         return await checkAmazon(cred, settings);

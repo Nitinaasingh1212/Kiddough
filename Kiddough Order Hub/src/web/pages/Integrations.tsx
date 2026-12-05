@@ -21,7 +21,8 @@ interface Account {
   panel_url: string | null;
   pickup_cutoff_time: string | null;
   settings: Record<string, unknown>;
-  credentials: { key: string; label: string; required: boolean; secretName: string; set: boolean; setAt: string | null }[];
+  credentials: { key: string; label: string; required: boolean; secretName: string; set: boolean; source: 'd1' | 'worker' | null; setAt: string | null }[];
+  credentialsError: string | null;
 }
 interface Health {
   status: string;
@@ -45,7 +46,10 @@ function SettingInputs({ fields, values, onChange }: { fields: FieldDef[]; value
   );
 }
 
-/** Credential entry + Test connection. In "manual" secrets mode the values are only used for the test and to build the commands. */
+/**
+ * Credential entry + Test connection. "d1": saved encrypted in the database. "cloudflare": saved as Worker secrets.
+ * "manual": the typed values are only used for the test and to build the `wrangler secret put` commands.
+ */
 function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Account; secretsBackend: string; onChanged: () => void }) {
   const def = PLATFORM_DEFS[account.platform].tiers.find((t) => t.tier === account.tier)!;
   const [values, setValues] = useState<Record<string, string>>({});
@@ -87,6 +91,7 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
   return (
     <div className="space-y-3">
       {!def.credentials.length && <p className="text-sm text-slate-600">This tier needs no credentials in Order Hub.</p>}
+      {account.credentialsError && <Alert kind="error">{account.credentialsError}</Alert>}
       {def.credentials.map((f) => {
         const c = account.credentials.find((x) => x.key === f.key);
         return (
@@ -96,7 +101,14 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
             required={f.required}
             help={
               <>
-                Secret <code>{secretName(account.id, f.key)}</code>: {c?.set ? <span className="text-emerald-700">set{c.setAt ? ` ${fmtDateTime(c.setAt)}` : ''}</span> : <span className="text-amber-700">not set</span>}
+                {c?.set ? (
+                  <span className="text-emerald-700">
+                    {c.source === 'd1' ? 'Saved (encrypted)' : <>Set as Worker secret <code>{secretName(account.id, f.key)}</code></>}
+                    {c.setAt ? ` ${fmtDateTime(c.setAt)}` : ''}
+                  </span>
+                ) : (
+                  <span className="text-amber-700">not set{secretsBackend === 'manual' && <> (Worker secret <code>{secretName(account.id, f.key)}</code>)</>}</span>
+                )}
               </>
             }
           >
@@ -113,7 +125,9 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
       <div className="flex flex-wrap justify-end gap-2">
         {typed && <Button variant="secondary" onClick={() => void test(true)} busy={busy === 'test'}>Test typed credentials</Button>}
         <Button variant={typed ? 'secondary' : 'primary'} onClick={() => void test(false)} busy={busy === 'test'}>Test connection (saved)</Button>
-        {typed && secretsBackend === 'cloudflare' && user?.role === 'admin' && <Button onClick={() => void store()} busy={busy === 'store'}>Save as Worker secrets</Button>}
+        {typed && (secretsBackend === 'd1' || secretsBackend === 'cloudflare') && user?.role === 'admin' && (
+          <Button onClick={() => void store()} busy={busy === 'store'}>{secretsBackend === 'd1' ? 'Save credentials' : 'Save as Worker secrets'}</Button>
+        )}
       </div>
       {typed && secretsBackend === 'manual' && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">

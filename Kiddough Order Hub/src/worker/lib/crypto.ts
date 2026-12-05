@@ -57,3 +57,67 @@ export function timingSafeEqualStr(a: string, b: string): boolean {
 export function isValidPin(pin: unknown): pin is string {
   return typeof pin === 'string' && /^\d{4,6}$/.test(pin);
 }
+
+// ───────────── AES-256-GCM for channel credentials (CHANNELS_SPEC §6.3) ─────────────
+
+export interface Encrypted {
+  ciphertext: Uint8Array;
+  iv: Uint8Array;
+  version: number;
+}
+
+/** D1 returns BLOB columns as number[]; node:sqlite and bindings use Uint8Array/ArrayBuffer. */
+export type BlobLike = Uint8Array | ArrayBuffer | number[];
+
+export function toBytes(b: BlobLike): Uint8Array {
+  if (b instanceof Uint8Array) return b;
+  if (b instanceof ArrayBuffer) return new Uint8Array(b);
+  return Uint8Array.from(b);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64.trim());
+  return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+}
+
+const keyCache = new Map<string, Promise<CryptoKey>>();
+
+/** Imports a base64 32-byte key (cached per isolate). Throws a readable error for a malformed key. */
+export function importAesKey(keyB64: string): Promise<CryptoKey> {
+  let p = keyCache.get(keyB64);
+  if (!p) {
+    let raw: Uint8Array;
+    try {
+      raw = fromBase64(keyB64);
+    } catch {
+      throw new Error('CHANNEL_SECRETS_KEY is not valid base64');
+    }
+    if (raw.length !== 32) throw new Error(`CHANNEL_SECRETS_KEY must be 32 bytes (base64); got ${raw.length}`);
+    p = crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    keyCache.set(keyB64, p);
+  }
+  return p;
+}
+
+/**
+ * Encrypts a JSON value with a fresh random 12-byte IV. `aad` binds the ciphertext to its row
+ * (e.g. account + connector), so a ciphertext copied to another row will not decrypt.
+ */
+export async function encryptJson(keyB64: string, value: unknown, version: number, aad: string): Promise<Encrypted> {
+  const key = await importAesKey(keyB64);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, enc.encode(JSON.stringify(value)));
+  return { ciphertext: new Uint8Array(ct), iv, version };
+}
+
+/** Throws when the key is wrong, the AAD differs or the ciphertext/IV was altered (GCM authentication). */
+export async function decryptJson<T = unknown>(keyB64: string, ciphertext: BlobLike, iv: BlobLike, aad: string): Promise<T> {
+  const key = await importAesKey(keyB64);
+  let pt: ArrayBuffer;
+  try {
+    pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: toBytes(iv), additionalData: enc.encode(aad) }, key, toBytes(ciphertext));
+  } catch {
+    throw new Error('Stored credentials could not be decrypted (wrong CHANNEL_SECRETS_KEY or altered data)');
+  }
+  return JSON.parse(new TextDecoder().decode(pt)) as T;
+}

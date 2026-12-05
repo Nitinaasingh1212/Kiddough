@@ -4,12 +4,14 @@
 // channel_accounts.last_sync_status values: 'running' | 'ok' | 'not_configured' | 'error: <message>'.
 // (Sync errors are kept apart from last_error, which belongs to the health check.)
 import type { Env } from '../env';
+import { tierDef } from '../../shared/platforms';
 import { parseJson, nowIso } from '../lib/util';
 import { getSetting } from '../routes/settings';
 import { fetchAmazonOrders, initialAmazonCursor, type AmazonCursor } from '../integrations/amazon';
 import { fetchFlipkartShipments, normalizeFlipkartShipments } from '../integrations/flipkart';
 import type { AccountRow } from '../integrations/health';
 import { redact } from '../integrations/http';
+import { getCredentials, redactCredentials } from '../integrations/secrets';
 import { OPEN_STATUSES } from './status';
 import { upsertOrders, type EventSource, type UpsertStats } from './upsert';
 
@@ -98,7 +100,9 @@ export async function syncAccount(env: Env, accountId: number, source: EventSour
     console.log(JSON.stringify({ sync: a.id, platform: a.platform, ...stats, more, calls }));
     return { ...base, ok: true, stats, more, calls };
   } catch (e) {
-    const msg = redact((e as Error).message ?? String(e));
+    const keys = (tierDef(a.platform, a.tier)?.credentials ?? []).map((f) => f.key);
+    const creds = await getCredentials(env, a.id, keys).catch(() => ({}));
+    const msg = redactCredentials(redact((e as Error).message ?? String(e)), creds);
     const notConfigured = msg.startsWith('NOT_CONFIGURED');
     await env.DB.prepare('UPDATE channel_accounts SET last_sync_status = ? WHERE id = ?')
       .bind(notConfigured ? 'not_configured' : `error: ${msg}`.slice(0, 500), a.id)

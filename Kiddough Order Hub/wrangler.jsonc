@@ -24,7 +24,7 @@
   },
   "vars": {
     "APP_ENV": "development",
-    "SECRETS_BACKEND": "manual"
+    "SECRETS_BACKEND": "d1"
   },
   "observability": { "enabled": true }
 }

@@ -7,13 +7,20 @@ PIN_PEPPER=change-me-to-a-long-random-string
 # One-time token required to create the first admin user on a fresh database.
 SETUP_TOKEN=change-me
 
+# Master key for channel credentials saved from the UI (SECRETS_BACKEND=d1, the default).
+# 32 random bytes, base64. Generate with:  openssl rand -base64 32
+#   (or: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")
+# Losing it makes the saved credentials unreadable (re-enter them). Rotating: see README.
+CHANNEL_SECRETS_KEY=
+# CHANNEL_SECRETS_KEY_VERSION=1
+
 # Only when SECRETS_BACKEND=cloudflare (lets the admin endpoint store channel credentials as Worker secrets).
 # Token needs "Workers Scripts: Edit" on this account.
 # CF_API_TOKEN=
 # CF_ACCOUNT_ID=
 # CF_WORKER_NAME=kiddough-order-hub
 
-# Channel credentials are stored as secrets named CH_<accountId>_<FIELD>, e.g.
+# Fallback (SECRETS_BACKEND=manual, or accounts set up before D1 storage): Worker secrets named CH_<accountId>_<FIELD>, e.g.
 # CH_1_LWA_CLIENT_ID=...
 # CH_1_LWA_CLIENT_SECRET=...
 # CH_1_REFRESH_TOKEN=...

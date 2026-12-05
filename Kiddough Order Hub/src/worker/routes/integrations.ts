@@ -3,23 +3,32 @@ import type { AppEnv, Env } from '../env';
 import { can, requirePerm } from '../auth';
 import { PLATFORMS, PLATFORM_DEFS, type IntegrationTier, type Platform, secretName, tierDef } from '../../shared/platforms';
 import { type AccountRow, type CredentialOverride, checkHealth, normalizeShopDomain } from '../integrations/health';
-import { hasSecret, storeSecretsCloudflare } from '../integrations/secrets';
+import { type CredentialSource, loadCredentials, PRIMARY_CONNECTOR, rotateChannelSecrets, storeCredentials, storeSecretsCloudflare } from '../integrations/secrets';
 import type { HealthStatus } from '../integrations/types';
 import { notifyAdmins } from '../lib/notify';
 import { audit, badRequest, conflict, forbidden, notFound, nowIso, parseJson, readBody } from '../lib/util';
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function publicAccount(env: Env, a: Record<string, unknown>) {
+async function publicAccount(env: Env, a: Record<string, unknown>) {
   const def = tierDef(a.platform as Platform, a.tier as IntegrationTier);
   const meta = parseJson<Record<string, string>>(a.credentials_meta_json as string, {});
+  const fields = def?.credentials ?? [];
+  // Only whether each credential is present and where it is stored; values never leave the server.
+  let source: Record<string, CredentialSource> = {};
+  let credentialsError: string | null = null;
+  try {
+    source = (await loadCredentials(env, a.id as number, fields.map((f) => f.key))).source;
+  } catch (e) {
+    credentialsError = (e as Error).message;
+  }
   return {
     ...a,
     settings: parseJson(a.settings_json as string, {}),
     settings_json: undefined,
     credentials_meta_json: undefined,
-    // Only whether each credential is present; values never leave the server.
-    credentials: (def?.credentials ?? []).map((f) => ({ key: f.key, label: f.label, required: !!f.required, secretName: secretName(a.id as number, f.key), set: hasSecret(env, a.id as number, f.key), setAt: meta[f.key] ?? null })),
+    credentials: fields.map((f) => ({ key: f.key, label: f.label, required: !!f.required, secretName: secretName(a.id as number, f.key), set: !!source[f.key], source: source[f.key] ?? null, setAt: meta[f.key] ?? null })),
+    credentialsError,
   };
 }
 
@@ -71,13 +80,13 @@ integrationRoutes.get('/platforms', (c) => c.json({ platforms: PLATFORMS.map((p)
 
 integrationRoutes.get('/accounts', async (c) => {
   const r = await c.env.DB.prepare('SELECT * FROM channel_accounts ORDER BY platform, display_name').all<Record<string, unknown>>();
-  return c.json({ accounts: r.results.map((a) => publicAccount(c.env, a)), secretsBackend: c.env.SECRETS_BACKEND });
+  return c.json({ accounts: await Promise.all(r.results.map((a) => publicAccount(c.env, a))), secretsBackend: c.env.SECRETS_BACKEND });
 });
 
 integrationRoutes.get('/accounts/:id', async (c) => {
   const a = await c.env.DB.prepare('SELECT * FROM channel_accounts WHERE id = ?').bind(Number(c.req.param('id'))).first<Record<string, unknown>>();
   if (!a) throw notFound('Channel account not found');
-  return c.json({ account: publicAccount(c.env, a), secretsBackend: c.env.SECRETS_BACKEND });
+  return c.json({ account: await publicAccount(c.env, a), secretsBackend: c.env.SECRETS_BACKEND });
 });
 
 integrationRoutes.post('/accounts', requirePerm('integrations.manage'), async (c) => {
@@ -149,7 +158,10 @@ integrationRoutes.patch('/accounts/:id', requirePerm('integrations.manage'), asy
   return c.json({ ok: true });
 });
 
-/** Store credentials as Worker secrets (cloudflare backend only). Values are never echoed back or logged. */
+/**
+ * Store credentials: encrypted in D1 (SECRETS_BACKEND=d1) or as Worker secrets (cloudflare). A blank field keeps the
+ * current value. Values are never echoed back, logged or audited (only the key names are).
+ */
 integrationRoutes.put('/accounts/:id/credentials', async (c) => {
   if (c.get('user').role !== 'admin' || !can(c.get('user'), 'integrations.manage')) throw forbidden('Only an admin can set credentials');
   const id = Number(c.req.param('id'));
@@ -164,11 +176,29 @@ integrationRoutes.put('/accounts/:id/credentials', async (c) => {
     if (s) values[k] = s;
   }
   if (!Object.keys(values).length) throw badRequest('No credential values given');
-  const stored = await storeSecretsCloudflare(c.env, id, values);
+  let stored: string[];
+  let note: string;
+  if (c.env.SECRETS_BACKEND === 'd1') {
+    stored = await storeCredentials(c.env, id, PRIMARY_CONNECTOR[a.platform], values, c.get('user').id);
+    note = 'Credentials saved (encrypted). Press "Test connection".';
+  } else if (c.env.SECRETS_BACKEND === 'cloudflare') {
+    stored = await storeSecretsCloudflare(c.env, id, values);
+    note = 'Secrets reach the running Worker within about a minute. Then press "Test connection".';
+  } else {
+    throw conflict('Secrets backend is "manual": set credentials with `wrangler secret put` (see the commands shown).');
+  }
   const meta = { ...parseJson<Record<string, string>>(a.credentials_meta_json, {}), ...Object.fromEntries(stored.map((k) => [k, nowIso()])) };
   await c.env.DB.prepare('UPDATE channel_accounts SET credentials_meta_json = ?, health_status = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(meta), 'unknown', nowIso(), id).run();
   await audit(c.env.DB, c.get('user').id, 'integration.credentials_set', 'channel_account', id, { keys: stored });
-  return c.json({ ok: true, stored, note: 'Secrets reach the running Worker within about a minute. Then press "Test connection".' });
+  return c.json({ ok: true, stored, note });
+});
+
+/** Re-encrypt stored credentials with the current CHANNEL_SECRETS_KEY_VERSION (README → Rotating the key). */
+integrationRoutes.post('/secrets/rotate', async (c) => {
+  if (c.get('user').role !== 'admin' || !can(c.get('user'), 'integrations.manage')) throw forbidden('Only an admin can rotate the credentials key');
+  const r = await rotateChannelSecrets(c.env);
+  await audit(c.env.DB, c.get('user').id, 'integration.secrets_rotated', null, null, r);
+  return c.json(r);
 });
 
 integrationRoutes.post('/accounts/:id/test', requirePerm('integrations.manage'), async (c) => {

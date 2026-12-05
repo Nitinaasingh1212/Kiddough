@@ -3,14 +3,22 @@ export interface Env {
   FILES: R2Bucket;
   ASSETS: Fetcher;
   APP_ENV: string;
-  /** 'manual' (admin runs `wrangler secret put`) or 'cloudflare' (admin endpoint writes Worker secrets via the CF API). */
-  SECRETS_BACKEND: 'manual' | 'cloudflare';
+  /**
+   * Where the admin UI saves channel credentials: 'd1' (default; AES-256-GCM in channel_connectors with CHANNEL_SECRETS_KEY),
+   * 'manual' (admin runs `wrangler secret put`) or 'cloudflare' (admin endpoint writes Worker secrets via the CF API).
+   * Reads always try D1 first, then the Worker secret.
+   */
+  SECRETS_BACKEND: 'd1' | 'manual' | 'cloudflare';
+  /** Base64 32-byte AES key for stored channel credentials. Older keys during rotation: CHANNEL_SECRETS_KEY_V<n>. */
+  CHANNEL_SECRETS_KEY?: string;
+  /** Version number of CHANNEL_SECRETS_KEY (default 1). Bump it when rotating. */
+  CHANNEL_SECRETS_KEY_VERSION?: string;
   PIN_PEPPER: string;
   SETUP_TOKEN?: string;
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   CF_WORKER_NAME?: string;
-  /** Channel credentials: CH_<accountId>_<KEY>. Read via readSecret(), never iterated or returned. */
+  /** Channel credentials as Worker secrets: CH_<accountId>_<KEY>. Read via getCredentials(), never iterated or returned. */
   [key: string]: unknown;
 }
 
