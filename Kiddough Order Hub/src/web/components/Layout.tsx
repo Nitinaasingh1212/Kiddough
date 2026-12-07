@@ -38,21 +38,47 @@ function Banners() {
       clearInterval(t);
     };
   }, [loc.pathname]);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => setExpanded(false), [loc.pathname]);
   if (!banners.length) return null;
+  const red = banners.some((b) => b.level === 'red');
+  const count = banners.length;
+  // One box for all alerts: a single line when closed, the full list when opened.
   return (
-    <div className="space-y-px">
-      {banners.map((b, i) => (
-        <div key={i} className={cx('flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm font-medium text-white', b.level === 'red' ? 'bg-red-600' : 'bg-amber-500')}>
-          <span>⚠ {b.message}</span>
-          {b.link && (
-            <Link to={b.link} className="rounded bg-white/20 px-2 py-0.5 hover:bg-white/30">
-              Open
-            </Link>
-          )}
-        </div>
-      ))}
+    <div className={cx('text-sm text-white', red ? 'bg-red-600' : 'bg-amber-500')}>
+      <button
+        type="button"
+        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-2 px-4 py-2 text-left font-medium hover:bg-black/10"
+      >
+        <span aria-hidden>⚠</span>
+        <span className="shrink-0">{count === 1 ? '1 alert' : `${count} alerts`}</span>
+        {!expanded && <span className="min-w-0 truncate font-normal opacity-90">· {cleanMessage(banners[0].message)}</span>}
+        <span className="ml-auto shrink-0 rounded bg-white/20 px-2 py-0.5">{expanded ? 'Hide' : 'Show all'}</span>
+      </button>
+      {expanded && (
+        <ul className="max-h-64 divide-y divide-white/20 overflow-y-auto border-t border-white/20">
+          {banners.map((b, i) => (
+            <li key={i} className={cx('flex items-center gap-3 px-4 py-2', b.level === 'amber' && red && 'bg-amber-500')}>
+              <span className="min-w-0 flex-1 break-words">{cleanMessage(b.message)}</span>
+              {b.link && (
+                <Link to={b.link} className="shrink-0 rounded bg-white/20 px-2 py-0.5 hover:bg-white/30">
+                  Open
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
+}
+
+/** Channel errors sometimes carry an HTML error page; show its text only, shortened. */
+export function cleanMessage(msg: string): string {
+  const text = msg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.length > 220 ? `${text.slice(0, 217)}…` : text;
 }
 
 export function Layout() {

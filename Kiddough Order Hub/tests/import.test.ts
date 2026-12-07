@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseBool, parseComponents, parseRupeesToPaise, parseSku } from '../src/worker/import/values';
-import { type ImportContext, resolveAccount, suggestMapping, validateKits, validateListings, validateMasterSkus } from '../src/worker/import/targets';
+import { parseBool, parseComponents, parseMasterSku, parseRupeesToPaise, parseSku } from '../src/worker/import/values';
+import { type ImportContext, masterSkuFields, resolveAccount, suggestMapping, unitFactor, validateKits, validateListings, validateMasterSkus } from '../src/worker/import/targets';
 
 const ctx = (skus: string[] = [], accounts: ImportContext['accounts'] = []): ImportContext => ({ existingSkus: new Set(skus), accounts });
 
@@ -98,6 +98,41 @@ describe('kits and listings', () => {
   it('fixed account via "=" mapping', () => {
     const r = validateListings([{ cs: 'FK1', ms: 'A', u: '2' }], { channel_account: '=3', channel_sku: 'cs', master_sku: 'ms', units_per_listing: 'u' }, ctx(['A'], accounts));
     expect(r.records).toEqual([{ accountId: 3, channelSku: 'FK1', masterSku: 'A', units_per_listing: 2 }]);
+  });
+});
+
+describe('Unicommerce item master sheet', () => {
+  const headers = ['Category Code*', 'Catalog Category Code', 'Product Code*', 'Name*', 'Length (mm)', 'Width (mm)', 'height (mm)', 'Weight (gms)', 'HSN Code', 'ean', 'Cost Price', 'Component Product Code', 'Enabled'];
+  const fields = masterSkuFields({ existingSkus: new Set(), accounts: [] });
+  const map = suggestMapping(headers, fields);
+  it('maps Product Code to the master SKU, never Category Code', () => {
+    expect(map).toMatchObject({ sku: 'Product Code*', name: 'Name*', length_cm: 'Length (mm)', breadth_cm: 'Width (mm)', height_cm: 'height (mm)', weight_g: 'Weight (gms)', hsn: 'HSN Code', barcode: 'ean', avg_cost: 'Cost Price', active: 'Enabled' });
+    expect(Object.values(map)).not.toContain('Category Code*');
+  });
+  it('converts mm to cm, keeps grams, ignores 0 dimensions and rejects the instruction row', () => {
+    const r = validateMasterSkus(
+      [
+        { 'Category Code*': 'DEFAULT', 'Product Code*': 'sku code: space not allowed, 4 special chars allowed (- _ / .)', 'Name*': 'code: space not allowed' },
+        { 'Category Code*': 'DEFAULT', 'Product Code*': 'KDO-BDR-0001', 'Name*': 'Kiddough Bed Railing', 'Length (mm)': '780', 'Width (mm)': '190', 'height (mm)': '0', 'Weight (gms)': '9600' },
+        { 'Category Code*': 'DEFAULT', 'Product Code*': 'KDO-SGT-0001', 'Name*': 'Kiddough Baby Safety Gate', 'Length (mm)': '810', 'Width (mm)': '760', 'height (mm)': '70', 'Weight (gms)': '4900' },
+        { 'Category Code*': 'DEFAULT', 'Product Code*': '' },
+      ],
+      map,
+      ctx(),
+    );
+    expect(r.errors.map((e) => [e.row, e.message])).toEqual([[2, 'Spaces not allowed in SKU'], [5, 'Master SKU is required']]);
+    expect(r.records.map((x) => [x.sku, x.fields])).toEqual([
+      ['KDO-BDR-0001', { name: 'Kiddough Bed Railing', length_cm: 78, breadth_cm: 19, weight_g: 9600 }],
+      ['KDO-SGT-0001', { name: 'Kiddough Baby Safety Gate', length_cm: 81, breadth_cm: 76, height_cm: 7, weight_g: 4900 }],
+    ]);
+  });
+  it('master SKU rule (Decision 7) and units in headers', () => {
+    expect(parseMasterSku('ABC 123').error).toBe('Spaces not allowed in SKU');
+    expect(parseMasterSku('AB#1').error).toMatch(/only letters/);
+    expect(parseMasterSku('A-b_c/1.2').value).toBe('A-b_c/1.2');
+    expect(unitFactor('Weight (kg)', { kg: 1000 })).toBe(1000);
+    expect(unitFactor('Length (mm)', { mm: 0.1 })).toBe(0.1);
+    expect(unitFactor('Length', { mm: 0.1 })).toBe(1);
   });
 });
 

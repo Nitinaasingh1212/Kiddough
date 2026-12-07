@@ -1,6 +1,6 @@
 // The adapters' HTTP calls, against a mocked fetch: exact URLs, params, paging and cursors.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { demoAmazonOrders, demoFlipkartShipments } from '../src/worker/dev/fixtures';
+import { demoAmazonOrders, demoFlipkartShipments } from './fixtures/demo-orders';
 import { fetchAmazonOrders } from '../src/worker/integrations/amazon';
 import { fetchFlipkartShipments } from '../src/worker/integrations/flipkart';
 import type { AccountRow } from '../src/worker/integrations/health';
@@ -135,5 +135,43 @@ describe('Flipkart shipment calls', () => {
     const r = await fetchFlipkartShipments(env(23, { APP_ID: 'a', APP_SECRET: 'b' }), { ...account, id: 23 }, async (ids) => new Set(ids), ['OPEN-1']);
     expect(r.complete).toBe(false);
     expect(r.shipments.some((s) => s.shipmentId === 'OPEN-1')).toBe(false);
+  });
+});
+
+describe('channel error text', () => {
+  it('keeps only the text of an HTML error page', async () => {
+    const { errText } = await import('../src/worker/integrations/http');
+    const html = '<html><body><h1>503 Service Unavailable</h1>\nNo server is available to handle this request.\n</body></html>';
+    expect(await errText(new Response(html, { status: 503 }))).toBe('HTTP 503: 503 Service Unavailable No server is available to handle this request.');
+    expect(await errText(new Response('{"errors":[{"code":"Unauthorized"}]}', { status: 403 }))).toBe('HTTP 403: {"errors":[{"code":"Unauthorized"}]}');
+  });
+});
+
+describe('Amazon connection test', () => {
+  const account: AccountRow = { id: 12, platform: 'amazon', tier: 'api', display_name: 'A', enabled: 1, settings_json: '{}' };
+  const creds = { LWA_CLIENT_ID: 'amzn1.application-oa2-client.x', LWA_CLIENT_SECRET: 'secret-xyz-123', REFRESH_TOKEN: 'Atzr|refresh-abc' };
+  const denied = { errors: [{ code: 'Unauthorized', message: 'Access to requested resource is denied.' }] };
+
+  it('without the Sellers API role, checks the Orders API instead and passes', async () => {
+    const { checkHealth } = await import('../src/worker/integrations/health');
+    const calls = mockFetch((c) => {
+      if (c.url.startsWith('https://api.amazon.com/auth/o2/token')) return { json: { access_token: 'Atza|tok' } };
+      if (c.url.includes('/sellers/v1/marketplaceParticipations')) return { status: 403, json: denied };
+      return { json: { orders: [] } };
+    });
+    const h = await checkHealth(env(12, creds), account);
+    expect(h.status).toBe('healthy');
+    expect(h.message).toContain('Orders API');
+    const orders = new URL(calls.find((c) => c.url.includes('/orders/2026-01-01/orders'))!.url);
+    expect(orders.searchParams.get('marketplaceIds')).toBe('A21TJRUUN4KGV');
+    expect(orders.searchParams.get('maxResultsPerPage')).toBe('1');
+  });
+
+  it('fails with the role to add when the Orders API is refused too', async () => {
+    const { checkHealth } = await import('../src/worker/integrations/health');
+    mockFetch((c) => (c.url.startsWith('https://api.amazon.com/auth/o2/token') ? { json: { access_token: 'Atza|tok' } } : { status: 403, json: denied }));
+    const h = await checkHealth(env(12, creds), account);
+    expect(h.status).toBe('unhealthy');
+    expect(h.message).toContain('Inventory and Order Tracking');
   });
 });

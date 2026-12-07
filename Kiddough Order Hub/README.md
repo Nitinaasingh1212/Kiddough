@@ -9,6 +9,8 @@ The full specification is in [SPEC.md](SPEC.md). The build goes phase by phase (
 **Channels module** ([CHANNELS_SPEC.md](CHANNELS_SPEC.md), plan in [NEXT_STEPS.md](NEXT_STEPS.md)): Steps 1–2 are done.
 `migrations/0002_channels.sql` adds channel codes, connectors, location → facility maps, health checks and sync stats.
 Channel credentials saved from the UI are now stored **encrypted in D1** (see Channel credentials). The new Channels screens come in Steps 3–4.
+**Hosting:** runs on Hostinger Node.js (see Deploy on Hostinger) as well as on Cloudflare. On Hostinger the database can be
+the hosting's **MySQL/MariaDB** database (set `DB_HOST` …) or a SQLite file.
 
 ## Stack
 
@@ -22,10 +24,14 @@ Cloudflare Workers + Hono · D1 · R2 · Cron Triggers · React + Vite 7 + Tailw
 
 ```bash
 npm install                      # if npm asks, approve install scripts for esbuild and workerd
-cp .dev.vars.example .dev.vars   # then set PIN_PEPPER (long random), SETUP_TOKEN and CHANNEL_SECRETS_KEY (openssl rand -base64 32)
-npm run db:migrate:local         # creates the local D1 database
-npm run dev -- --port 5180       # app + API on http://localhost:5180
+cp .dev.vars.example .dev.vars   # then set DB_* (Hostinger MySQL), PIN_PEPPER, SETUP_TOKEN and CHANNEL_SECRETS_KEY
+npm run dev                      # builds, then serves app + API on http://localhost:3000 (PORT in .dev.vars)
 ```
+
+**All data is stored in the Hostinger MySQL database**, also when running on your computer: `npm run dev` reads `DB_*`
+from `.dev.vars` and refuses to start without them (allow your IP in hPanel → Databases → *Remote MySQL* and use the
+`srvNNNN.hstgr.io` host). Uploaded import files are kept in `DATA_DIR`. `npm run dev:d1` is the old Cloudflare/D1 dev server
+with a local database (developers only); `npm run db:copy-to-mysql` moves such local data into MySQL once.
 
 Open the app. On an empty database, the login screen asks for the **setup token** (`SETUP_TOKEN`) and creates the first admin.
 **Local testing:** in dev builds only, the login page keeps a saved login (`oh:devLogin` in localStorage, default
@@ -34,7 +40,8 @@ After that, staff log in with **name + PIN**. Five wrong PINs lock the user for 
 
 | Command | What it does |
 |---|---|
-| `npm test` | Unit tests (import parsing/validation, migrations applied to SQLite with existing data, credential encryption + "no secret leaves the server" route tests, PIN hashing, permissions, settings, platforms, order status mapping, Amazon/Flipkart normalizers and their HTTP calls against a mocked fetch) |
+| `npm test` | Unit tests (import parsing/validation, migrations applied to SQLite with existing data, credential encryption + "no secret leaves the server" route tests, PIN hashing, permissions, settings, platforms, order status mapping, Amazon/Flipkart normalizers and their HTTP calls against a mocked fetch, the SQLite → MySQL translator) |
+| `TEST_MYSQL_URLS=… npm test` | Also runs the whole API on MySQL/MariaDB and compares every answer with SQLite (see the top of `tests/node-mysql.test.ts` for the Docker commands) |
 | `npm run smoke -- http://localhost:5180 <SETUP_TOKEN>` | Phase 1 acceptance checks against a running dev server (**creates test data**: use a fresh local DB) |
 | `npm run typecheck` | TypeScript, worker + web |
 | `npm run build` | Production build into `dist/` |
@@ -42,7 +49,77 @@ After that, staff log in with **name + PIN**. Five wrong PINs lock the user for 
 To reset local data, stop the dev server, delete `.wrangler/state`, then run `npm run db:migrate:local`.
 After pulling a new migration, run `npm run db:migrate:local` again: migrations are additive and keep existing data.
 
-## Deploy (Workers Paid plan)
+## Deploy on Hostinger (Node.js hosting)
+
+Order Hub also runs as a plain Node.js app (NEXT_STEPS Decisions 8 and 9). The same code serves the API and the web app;
+D1 becomes the hosting's **MySQL/MariaDB database** (required; a SQLite file only with `DB_DRIVER=sqlite`), R2 a folder,
+and the cron schedules run inside the app.
+
+**Needs:** a Hostinger plan with Node.js apps, Node **22.13 or newer** (22.x or 24.x).
+
+1. **Build the upload package** on this PC:
+   ```bash
+   npm run package:hostinger      # → hostinger-deploy/ and hostinger-deploy.zip
+   ```
+   It contains `server.mjs` (the whole app in one file), `client/` (the web app) and `package.json`.
+   No `npm install` is needed on the server.
+2. **hPanel → Websites → add a Node.js app** for your domain or subdomain (e.g. `hub.kiddough.in`) and upload
+   `hostinger-deploy.zip`. Settings: Node version 22.x/24.x · entry file `server.mjs` (start command `npm start`) ·
+   no build command.
+3. **Environment variables** (Node.js app settings), or a `.env` file inside `DATA_DIR`:
+
+   | Variable | Value |
+   |---|---|
+   | `PIN_PEPPER` | long random text, **at least 16 characters**. Never change it later (all PINs would stop working) |
+   | `SETUP_TOKEN` | one-time password to create the first admin |
+   | `CHANNEL_SECRETS_KEY` | `openssl rand -base64 32`. Keep a copy: without it saved channel credentials are lost |
+   | `CRON_SECRET` | long random text, for the cron URL below |
+   | `DATA_DIR` | a folder **outside** the app folder, e.g. `/home/<your-user>/order-hub-data` (default `~/order-hub-data`). Holds uploaded files (and the SQLite database if MySQL is not used) |
+   | `DB_HOST` | MySQL host from hPanel → Databases. Try `localhost` first; if the app cannot connect, use the host shown there (e.g. `srvNNNN.hstgr.io`) |
+   | `DB_PORT` | `3306` |
+   | `DB_NAME` | full name with the prefix, e.g. `u123456789_Order_Hub` |
+   | `DB_USER` | full user name with the prefix, e.g. `u123456789_KidoughOrder` |
+   | `DB_PASSWORD` | the database user's password (use a long generated one) |
+   | `DB_SSL` | optional: `1` to encrypt the connection (only needed for a remote MySQL 8 server) |
+
+   With the four `DB_*` values set, the app uses MySQL: it creates all tables itself on the first start (the database
+   must be empty) and records applied migrations in `d1_migrations`. Without them the app refuses to start (`DB_DRIVER=sqlite` explicitly selects a SQLite file in `DATA_DIR`).
+   `DATABASE_URL=mysql://user:password@host:3306/name` works too (URL-encode special characters in the password).
+
+   **Moving existing data into MySQL** (e.g. the orders already synced on your computer): run on your computer
+   ```
+   DB_HOST=srvNNNN.hstgr.io DB_NAME=u123_Order_Hub DB_USER=u123_User DB_PASSWORD=... npm run db:copy-to-mysql
+   ```
+   (PowerShell: set `$env:DB_HOST=...` etc. first). First allow your IP in hPanel → Databases → *Remote MySQL*.
+   It creates the tables, then copies every table from the local database (`.wrangler/state/...`, or `--from <file>`)
+   in one transaction; it refuses if the MySQL database already has users or orders (`--replace` overwrites).
+   Sessions are not copied (log in again). Use the **same `CHANNEL_SECRETS_KEY`** on the server as in `.dev.vars`,
+   otherwise the copied channel credentials cannot be decrypted. Remove the Remote MySQL IP afterwards.
+
+   `PORT` is set by Hostinger. `APP_ENV` defaults to `production`, `SECRETS_BACKEND` to `d1`.
+4. **Start the app** and open your domain. The login screen asks for the setup token → create the admin.
+5. **Cron jobs** (hPanel → Advanced → Cron Jobs). The app runs its schedules itself every minute, but shared hosting
+   can pause idle apps, so also add these; each schedule slot runs only once, whoever triggers it:
+   ```
+   */10 * * * *   curl -fsS -H "x-cron-secret: <CRON_SECRET>" "https://<your-domain>/internal/cron?job=sync"
+   30 3 * * *     curl -fsS -H "x-cron-secret: <CRON_SECRET>" "https://<your-domain>/internal/cron?job=daily"
+   ```
+   `daily` = health check of every channel + a database backup (03:30 UTC = 09:00 IST; check the server's time zone).
+6. **Updates:** run `npm run package:hostinger` again and upload the new zip. Data in `DATA_DIR` is untouched; new
+   migrations run automatically at start, after a backup.
+
+**With MySQL:** Hostinger backs the database up daily (hPanel → Databases / Backups); phpMyAdmin shows the tables.
+MySQL cannot undo a half-applied schema change, so before an update that adds a migration, take a backup in hPanel.
+The app then keeps only uploaded files in `DATA_DIR/files/`. A database user with "Full access" is needed (tables are
+created by the app). Times are stored as UTC text, money as integer paise, exactly as on SQLite.
+
+**Data folder (SQLite):** `order-hub.sqlite` (the database), `files/` (uploads, later labels/invoices), `backups/` (the last 7:
+daily + before each migration). Download a backup now and then. To restore: stop the app, replace `order-hub.sqlite`
+with a backup copy, start it.
+
+Locally, `npm run build:node` then `npm start` runs the same server (data in `~/order-hub-data` unless `DATA_DIR` is set).
+
+## Deploy on Cloudflare (Workers Paid plan)
 
 ```bash
 npx wrangler d1 create order-hub         # put the printed database_id into wrangler.jsonc
@@ -106,9 +183,8 @@ Orders page or the account page. The sync only *reads* from the channels, so it 
 - **SKU not mapped**: an order line whose channel SKU has no `channel_listings` mapping is flagged red and counted as blocked. Map it inline (Orders → *Map*) or on **Orders → SKU mapping**, which shows coverage % per channel and exact-match suggestions (same SKU or barcode). A mapping applies to all existing unmapped lines and all future orders.
 - Banners: orders past dispatch-by (red), due within `ops.due_soon_hours` (red), failing order sync (red). FBA orders are excluded.
 - `channel_accounts.last_sync_status` is `ok`, `running`, `not_configured` (credentials missing, no banner) or `error: …`.
-- **Local demo data** (dev only): Orders → *Load demo orders* creates two **disabled** accounts (*Demo Amazon*, *Demo Flipkart*) and runs
-  sample payloads through the real normalizers. *Remove demo* deletes them again. The endpoint refuses unless `APP_ENV=development`,
-  so set `APP_ENV=production` before deploying.
+- There is no demo data: only orders fetched from the connected accounts are stored and shown. Sample payloads used by the tests live in `tests/fixtures/`.
+- Amazon *Test connection* calls the Sellers API; if the app lacks that role (403) it checks the Orders API instead, which is all order intake needs.
 
 To confirm with real accounts (the docs we could read did not settle these, and the code handles them defensively):
 Flipkart payment-type field (until confirmed, payment may show "?"), whether Flipkart `priceComponents` are per unit or per line
@@ -121,6 +197,9 @@ preview with row-level errors → import (all rows, or valid rows only). The ori
 
 - **Master SKUs (Stockroom sheet)**: one row per SKU. It can also carry a *kit components* cell
   (`LOCK-W-LOOSE x4 + LOCK-G-LOOSE x4`) and one *channel SKU* column per channel account, so the whole Stockroom sheet goes in at once.
+  The Unicommerce *Item Master* export maps itself: `Product Code` → SKU, `Scan Identifier`/`ean` → barcode, `Length/Width/height (mm)` are
+  converted to cm (0 = not measured, left empty), `Weight (gms)` → grams, `Enabled` → active. Master SKUs follow Decision 7: no spaces, only
+  letters, digits and `- _ / .` (the sheet's instruction row fails with "Spaces not allowed in SKU" and is skipped).
   Add the channel accounts first so their columns can be mapped. Empty cells leave existing values unchanged.
 - **Kit / BOM components**: long format (kit, component, qty). Replaces the component list of each kit in the file.
 - **Channel SKU mapping**: account (name, platform or a fixed account), channel SKU, master SKU, units per listing, buffer, max.
@@ -145,8 +224,11 @@ src/shared/                platform definitions, settings schema (used by worker
 src/worker/                Hono API: auth, users, settings, catalog, import, integrations, alerts, audit
 src/worker/integrations/   adapter contracts (SPEC 5.1), secrets backend, health checks, Amazon + Flipkart order adapters
 src/worker/orders/         status mapping, idempotent order upsert, sync engine
+src/node/                  Node.js host (Hostinger): SQLite D1 adapter, file storage, migrations, cron, server entry
 src/web/                   React app
 tests/                     vitest unit tests
 scripts/smoke.mjs          Phase 1 acceptance checks
 scripts/rotate-channel-key.mjs  new CHANNEL_SECRETS_KEY + rotation steps
+scripts/build-node.mjs     bundles src/node/server.ts → dist/node/server.mjs
+scripts/package-hostinger.mjs  builds hostinger-deploy/ + .zip
 ```

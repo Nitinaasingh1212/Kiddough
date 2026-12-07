@@ -12,5 +12,6 @@
     "isolatedModules": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker", "src/shared", "tests"]
+  "include": ["src/worker", "src/shared", "tests"],
+  "exclude": ["tests/node-*.test.ts"]
 }

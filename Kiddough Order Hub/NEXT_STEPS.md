@@ -30,6 +30,25 @@ Keep all existing behaviour and tests green. Every change below is **additive**:
 5. **CUSTOM and KITTING_INTERNAL are system channels without `channel_accounts` rows** (no table rebuild needed for the platform CHECK constraint). They appear in the Channels list as fixed rows: CUSTOM = orders with `order_type IN ('manual','b2b','spare_part')` and `channel_account_id IS NULL`; KITTING_INTERNAL = work orders (later phase). They have no connectors and cannot be disabled.
 6. **Credentials: add a third secrets backend `d1` and make it the default.** Keep `manual` and `cloudflare` working. With `d1`, an admin types credentials in the connector card; they are stored AES-256-GCM encrypted in D1 with the master key Worker secret `CHANNEL_SECRETS_KEY` (CHANNELS_SPEC §6.3). Reading order: D1 ciphertext → Worker secret `CH_<id>_<KEY>` → none. Existing accounts keep working.
 7. **Master SKU code rule** (from the Unicommerce item master): no spaces; letters, digits and only `-` `_` `/` `.`. Apply it to **master SKUs only**. Channel SKUs stay as received (case and spaces preserved). Existing import behaviour that collapses whitespace in master SKUs must instead **reject** them with "Spaces not allowed in SKU".
+8. **Hosting: Hostinger Node.js (added 2026-12-05).** The owner's Hostinger Business plan runs Node.js, so Order Hub is
+   deployed there instead of Cloudflare. The Worker code stays unchanged and Cloudflare-compatible; `src/node/` hosts it on
+   Node ≥ 22.13: D1 → SQLite file via `node:sqlite` (`src/node/d1.ts`), R2 → folder, Cron Triggers → in-app timer plus
+   `/internal/cron` (secret header), migrations applied at start (same `d1_migrations` table) after a backup. New code must
+   keep working on both hosts: use only the D1/R2 calls the adapters support (or extend them with a test), no other
+   Cloudflare-only bindings (Queues, KV, Durable Objects) without a Node equivalent. SPEC §3's Queues become in-process
+   jobs on Node.
+9. **Database on Hostinger: MySQL/MariaDB (added 2026-12-07, owner's request).** When `DB_HOST`/`DB_NAME`/`DB_USER`/
+   `DB_PASSWORD` are set, the Node host uses the hosting's MySQL database instead of the SQLite file
+   (owner, same day: **all data in the Hostinger database, nothing stored locally** — the Node host refuses to start
+   without MySQL unless `DB_DRIVER=sqlite` is set, and `npm run dev` runs the Node host against it).
+   (`src/node/mysql.ts`). SQL stays written once, for SQLite/D1: `src/node/mysql-translate.ts` rewrites each statement
+   and each migration for MySQL at run time. Rules for new code: write SQLite SQL as before, but no triggers (MySQL cannot
+   run them: do the work in app code, as `ensureChannelIdentity` does), no `RETURNING` (use `meta.last_row_id`), give
+   every `ORDER BY` a unique tie-breaker, and if a new statement uses SQLite-only syntax the translator does not know,
+   extend the translator with a test. `tests/node-mysql.test.ts` runs the whole API on MySQL 8.4 and MariaDB 11.4 and
+   compares every answer with SQLite; run it (Docker) before each commit that touches SQL. A TEXT column used in an index
+   becomes VARCHAR on MySQL (decided from all migrations); a later migration that indexes an existing non-indexed TEXT
+   column must also change that column on MySQL.
 
 ---
 

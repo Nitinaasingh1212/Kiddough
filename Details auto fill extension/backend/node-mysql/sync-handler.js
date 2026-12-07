@@ -27,6 +27,10 @@ function loadEnvFile(envPath = path.join(ROOT_DIR, '.env')) {
   return parsed;
 }
 
+function isProduction() {
+  return String(process.env.NODE_ENV || '').toLowerCase() === 'production';
+}
+
 function getDbConfig() {
   loadEnvFile();
   return {
@@ -36,7 +40,10 @@ function getDbConfig() {
     user: process.env.DB_USER || '',
     password: process.env.DB_PASS || '',
     apiToken: process.env.SMARTFILL_API_TOKEN || '',
-    allowLocalExtensionSync: String(process.env.ALLOW_LOCAL_EXTENSION_SYNC || '').toLowerCase() === 'true'
+    // Never in production: behind Hostinger's reverse proxy every request arrives from 127.0.0.1,
+    // so the loopback bypass would let anyone skip the token check.
+    allowLocalExtensionSync:
+      !isProduction() && String(process.env.ALLOW_LOCAL_EXTENSION_SYNC || '').toLowerCase() === 'true'
   };
 }
 
@@ -412,7 +419,13 @@ async function handleSyncRequest(req, res) {
 
     sendJson(res, 404, { ok: false, error: 'Unknown resource or HTTP method' });
   } catch (err) {
-    sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'Database sync error' });
+    const message = err && err.message ? err.message : 'Database sync error';
+    if (message === 'Payload too large' || message === 'Invalid JSON body') {
+      sendJson(res, 400, { ok: false, error: message });
+      return;
+    }
+    console.error('[smartfill] sync error:', message);
+    sendJson(res, 500, { ok: false, error: isProduction() ? 'Database sync error' : message });
   }
 }
 

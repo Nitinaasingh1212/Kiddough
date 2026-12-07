@@ -9,6 +9,7 @@ import {
   parseComponents,
   parseDecimal,
   parseInteger,
+  parseMasterSku,
   parseRupeesToPaise,
   parseSku,
   parseText,
@@ -71,21 +72,21 @@ export interface MasterSkuRecord {
 }
 
 const MASTER_FIELDS: ImportField[] = [
-  { key: 'sku', label: 'Master SKU', required: true, aliases: ['sku', 'mastersku', 'skucode', 'skuid', 'itemcode'] },
+  { key: 'sku', label: 'Master SKU', required: true, aliases: ['sku', 'mastersku', 'skucode', 'skuid', 'itemcode', 'productcode', 'itemskucode'] },
   { key: 'name', label: 'Product name', help: 'Required for new SKUs', aliases: ['name', 'productname', 'title', 'itemname', 'product', 'description'] },
-  { key: 'barcode', label: 'Barcode / EAN', aliases: ['barcode', 'ean', 'upc', 'gtin'] },
+  { key: 'barcode', label: 'Barcode / EAN', aliases: ['barcode', 'ean', 'upc', 'gtin', 'scanidentifier'] },
   { key: 'hsn', label: 'HSN code', aliases: ['hsn', 'hsncode', 'hsnsac'] },
   { key: 'gst_rate', label: 'GST rate %', aliases: ['gst', 'gstrate', 'gstpercent', 'taxrate'] },
-  { key: 'weight_g', label: 'Dead weight (grams)', aliases: ['weight', 'weightg', 'weightgrams', 'deadweight'] },
-  { key: 'length_cm', label: 'Length (cm)', aliases: ['length', 'lengthcm', 'l'] },
-  { key: 'breadth_cm', label: 'Breadth (cm)', aliases: ['breadth', 'breadthcm', 'width', 'widthcm', 'b'] },
-  { key: 'height_cm', label: 'Height (cm)', aliases: ['height', 'heightcm', 'h'] },
+  { key: 'weight_g', label: 'Dead weight (grams)', help: 'A header with "(kg)" is converted to grams', aliases: ['weight', 'weightg', 'weightgrams', 'weightgms', 'weightgm', 'deadweight', 'weightkg'] },
+  { key: 'length_cm', label: 'Length (cm)', help: 'A header with "(mm)" is converted to cm', aliases: ['length', 'lengthcm', 'lengthmm', 'l'] },
+  { key: 'breadth_cm', label: 'Breadth (cm)', help: 'A header with "(mm)" is converted to cm', aliases: ['breadth', 'breadthcm', 'breadthmm', 'width', 'widthcm', 'widthmm', 'b'] },
+  { key: 'height_cm', label: 'Height (cm)', help: 'A header with "(mm)" is converted to cm', aliases: ['height', 'heightcm', 'heightmm', 'h'] },
   { key: 'components', label: 'Kit components (one cell)', help: 'e.g. "LOCK-W-LOOSE x4 + LOCK-G-LOOSE x4". Marks the SKU as a kit and replaces its components.', aliases: ['components', 'kitcomponents', 'bom'] },
   { key: 'is_spare_part', label: 'Is spare part (yes/no)', aliases: ['sparepart', 'isspare', 'isspareparts', 'spare'] },
   { key: 'batch_tracked', label: 'Batch/expiry tracked (yes/no)', aliases: ['batchtracked', 'expirytracked'] },
   { key: 'reorder_point', label: 'Reorder point', aliases: ['reorderpoint', 'reorderlevel', 'rop'] },
   { key: 'avg_cost', label: 'Average cost (₹)', aliases: ['cost', 'avgcost', 'unitcost', 'costprice'] },
-  { key: 'active', label: 'Active (yes/no)', aliases: ['active', 'status', 'isactive'] },
+  { key: 'active', label: 'Active (yes/no)', aliases: ['active', 'status', 'isactive', 'enabled'] },
 ];
 
 function channelFieldKey(accountId: number) {
@@ -114,7 +115,7 @@ export function validateMasterSkus(rows: RawRow[], mapping: Mapping, ctx: Import
 
   // First pass: collect SKUs in the file (kit components may reference SKUs created by the same file).
   for (const r of rows) {
-    const s = parseSku(get(r, 'sku')).value;
+    const s = parseMasterSku(get(r, 'sku')).value;
     if (s) fileSkus.add(s);
   }
 
@@ -124,7 +125,7 @@ export function validateMasterSkus(rows: RawRow[], mapping: Mapping, ctx: Import
     const err = (field: string, message: string) => errs.push({ row, field, message });
 
     if (Object.values(r).every(isEmpty)) return; // blank line
-    const skuP = parseSku(get(r, 'sku'));
+    const skuP = parseMasterSku(get(r, 'sku'));
     if (skuP.error || !skuP.value) {
       err('sku', skuP.error ?? 'Master SKU is required');
       errors.push(...errs);
@@ -158,14 +159,15 @@ export function validateMasterSkus(rows: RawRow[], mapping: Mapping, ctx: Import
       else fields.gst_rate = gst.value;
     }
 
-    const w = parseInteger(get(r, 'weight_g'), { min: 0 });
+    const w = parseDecimal(get(r, 'weight_g'), { min: 0 });
     if (w.error) err('weight_g', w.error);
-    else if (w.value !== undefined) fields.weight_g = w.value;
+    else if (w.value !== undefined) fields.weight_g = Math.round(w.value * unitFactor(mapping.weight_g, { kg: 1000 }));
 
     for (const k of ['length_cm', 'breadth_cm', 'height_cm'] as const) {
       const p = parseDecimal(get(r, k), { min: 0 });
       if (p.error) err(k, p.error);
-      else if (p.value !== undefined) fields[k] = p.value;
+      // 0 means "not measured" in most sheets; leave the stored value alone.
+      else if (p.value) fields[k] = Math.round(p.value * unitFactor(mapping[k], { mm: 0.1, m: 100 }) * 100) / 100;
     }
 
     for (const k of ['is_spare_part', 'batch_tracked', 'active'] as const) {
@@ -373,6 +375,13 @@ export function validate(target: TargetId, rows: RawRow[], mapping: Mapping, ctx
     case 'channel_listings':
       return validateListings(rows, mapping, ctx);
   }
+}
+
+/** Unit named in a header such as "Length (mm)" or "Weight (kg)" → multiplier to the stored unit. */
+export function unitFactor(header: string | undefined, units: Record<string, number>): number {
+  const m = header?.toLowerCase().match(/\(\s*([a-z]+)\s*\)|\b(mm|cm|kg|gms?|g|m)\s*$/);
+  const u = m?.[1] ?? m?.[2];
+  return (u && units[u]) || 1;
 }
 
 /** Suggest a mapping from file headers using field aliases. */

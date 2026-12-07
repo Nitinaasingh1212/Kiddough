@@ -1,7 +1,7 @@
 // Demo payloads shaped like the official responses (Amazon Orders API v2026-01-01 Order objects, Flipkart v3 shipments).
-// Used by unit tests and by the dev-only "Load demo orders" button. Not real orders.
-import type { AmzOrder } from '../integrations/amazon';
-import type { FkShipment } from '../integrations/flipkart';
+// Test data only (unit tests and the MySQL comparison test). Not real orders; never loaded into the app.
+import type { AmzOrder } from '../../src/worker/integrations/amazon';
+import type { FkShipment } from '../../src/worker/integrations/flipkart';
 
 const iso = (base: number, hours: number) => new Date(base + hours * 3_600_000).toISOString();
 /** Flipkart dates without a timezone (IST), like "2026-12-04T10:30:00". */

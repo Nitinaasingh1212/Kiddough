@@ -1,0 +1,23 @@
+# SmartFill Sync API – Hostinger (Apache / LiteSpeed)
+
+# Hostinger strips the Authorization header by default; pass it through to PHP.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+
+# No directory listing
+Options -Indexes
+
+# Never serve secrets / schema / docs directly
+<FilesMatch "^(config\.php|config\.example\.php|schema\.sql|.*\.md)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>

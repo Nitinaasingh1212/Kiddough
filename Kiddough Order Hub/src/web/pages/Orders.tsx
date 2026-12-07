@@ -216,29 +216,6 @@ function SyncStrip({ counts, onSync, syncing }: { counts: Counts; onSync: (id?: 
   );
 }
 
-function DevDemoButtons({ onChanged }: { onChanged: (msg: string) => void }) {
-  const { can } = useAuth();
-  const [busy, setBusy] = useState(false);
-  if (!import.meta.env.DEV || !can('settings.manage')) return null;
-  async function run(method: 'POST' | 'DELETE') {
-    setBusy(true);
-    try {
-      await api('/api/dev/demo-orders', { method, body: method === 'POST' ? {} : undefined });
-      onChanged(method === 'POST' ? 'Demo orders loaded (local dev only, not real orders).' : 'Demo orders removed.');
-    } catch (e) {
-      onChanged(`Demo data: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <span className="flex gap-1 rounded-lg border border-dashed border-amber-300 bg-amber-50 p-1">
-      <Button size="sm" variant="ghost" busy={busy} onClick={() => void run('POST')}>Load demo orders</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('DELETE')}>Remove demo</Button>
-    </span>
-  );
-}
-
 export function OrdersPage() {
   const { can } = useAuth();
   const [sp, setSp] = useSearchParams();
@@ -310,7 +287,6 @@ export function OrdersPage() {
         subtitle="All channels in one list. Amazon and Flipkart sync every 10 minutes (read-only: nothing is changed on the channels yet)."
         actions={
           <>
-            <DevDemoButtons onChanged={(t) => (setMsg({ kind: t.startsWith('Demo data:') ? 'error' : 'success', text: t }), reloadAll())} />
             <Link to="/orders/mapping"><Button variant="secondary">SKU mapping</Button></Link>
             {can('orders.approve') && <Button busy={syncing === 'all'} disabled={syncing !== null} onClick={() => void sync()}>Sync now</Button>}
           </>

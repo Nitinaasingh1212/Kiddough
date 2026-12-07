@@ -35,7 +35,7 @@ importRoutes.use('*', requirePerm('import.run'));
 
 importRoutes.get('/targets', async (c) => {
   const ctx = await loadImportContext(c.env.DB);
-  const saved = await c.env.DB.prepare('SELECT target, source, updated_at FROM import_mappings ORDER BY updated_at DESC').all();
+  const saved = await c.env.DB.prepare('SELECT target, source, updated_at FROM import_mappings ORDER BY updated_at DESC, target, source').all();
   const runs = await c.env.DB.prepare(
     `SELECT r.*, u.name AS user_name FROM import_runs r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.id DESC LIMIT 20`,
   ).all();

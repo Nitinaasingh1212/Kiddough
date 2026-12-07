@@ -25,6 +25,16 @@ export function parseSku(c: Cell): Parsed<string> {
   return { value: s };
 }
 
+/** Master SKU code (Decision 7): no spaces; letters, digits and only - _ / . */
+export function parseMasterSku(c: Cell): Parsed<string> {
+  if (isEmpty(c)) return { value: undefined };
+  const s = typeof c === 'number' ? String(c) : String(c).trim();
+  if (/\s/.test(s)) return { error: 'Spaces not allowed in SKU' };
+  if (!/^[A-Za-z0-9_/.-]+$/.test(s)) return { error: 'SKU may contain only letters, digits and - _ / .' };
+  if (s.length > 100) return { error: 'SKU longer than 100 characters' };
+  return { value: s };
+}
+
 export function parseInteger(c: Cell, opts: { min?: number } = {}): Parsed<number> {
   if (isEmpty(c)) return { value: undefined };
   const s = String(c).trim().replace(/,/g, '');

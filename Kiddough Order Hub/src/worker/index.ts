@@ -5,7 +5,6 @@ import { HttpError } from './lib/util';
 import { alertRoutes } from './routes/alerts';
 import { auditRoutes } from './routes/audit';
 import { catalogRoutes } from './routes/catalog';
-import { devRoutes } from './routes/dev';
 import { importRoutes } from './routes/imports';
 import { integrationRoutes, runAllHealthChecks } from './routes/integrations';
 import { orderRoutes } from './routes/orders';
@@ -44,7 +43,6 @@ api.route('/import', importRoutes);
 api.route('/integrations', integrationRoutes);
 api.route('/alerts', alertRoutes);
 api.route('/orders', orderRoutes);
-api.route('/dev', devRoutes);
 
 api.get('/dashboard', requirePerm('dashboard.view'), async (c) => {
   const [skus, accounts, runs, orders] = await c.env.DB.batch([

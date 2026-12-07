@@ -142,7 +142,7 @@ orderRoutes.get('/coverage', async (c) => {
               (SELECT m.sku FROM master_skus m WHERE m.active = 1 AND (m.sku = x.channel_sku COLLATE NOCASE OR (m.barcode IS NOT NULL AND m.barcode = x.channel_sku)) LIMIT 1) AS suggestion
          FROM order_items x JOIN orders o ON o.id = x.order_id JOIN channel_accounts ca ON ca.id = o.channel_account_id
         WHERE x.master_sku IS NULL
-        GROUP BY o.channel_account_id, x.channel_sku ORDER BY orders DESC, x.channel_sku LIMIT 500`,
+        GROUP BY o.channel_account_id, x.channel_sku ORDER BY orders DESC, x.channel_sku, o.channel_account_id LIMIT 500`,
     ),
   ]);
   const accounts = (perAccount.results as { order_skus: number; order_skus_unmapped: number }[]).map((a) => ({

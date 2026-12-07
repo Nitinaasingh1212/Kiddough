@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { demoAmazonOrders, demoFlipkartShipments } from '../src/worker/dev/fixtures';
+import { demoAmazonOrders, demoFlipkartShipments } from './fixtures/demo-orders';
 import { amazonIncludedData, initialAmazonCursor, normalizeAmazonOrder } from '../src/worker/integrations/amazon';
 import { normalizeFlipkartShipments } from '../src/worker/integrations/flipkart';
 import { redact, toIso, toPaise } from '../src/worker/integrations/http';

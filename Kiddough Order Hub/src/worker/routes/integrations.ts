@@ -3,6 +3,7 @@ import type { AppEnv, Env } from '../env';
 import { can, requirePerm } from '../auth';
 import { PLATFORMS, PLATFORM_DEFS, type IntegrationTier, type Platform, secretName, tierDef } from '../../shared/platforms';
 import { type AccountRow, type CredentialOverride, checkHealth, normalizeShopDomain } from '../integrations/health';
+import { ensureChannelIdentity } from '../integrations/identity';
 import { type CredentialSource, loadCredentials, PRIMARY_CONNECTOR, rotateChannelSecrets, storeCredentials, storeSecretsCloudflare } from '../integrations/secrets';
 import type { HealthStatus } from '../integrations/types';
 import { notifyAdmins } from '../lib/notify';
@@ -110,6 +111,7 @@ integrationRoutes.post('/accounts', requirePerm('integrations.manage'), async (c
     .bind(platform, name, def.tier, def.tier === 'bridge' ? 0 : 1, b.panel_url?.trim() || PLATFORM_DEFS[platform].defaultPanelUrl, b.pickup_cutoff_time || null, JSON.stringify(settings))
     .run();
   const id = res.meta.last_row_id;
+  await ensureChannelIdentity(c.env.DB, id);
   await audit(c.env.DB, c.get('user').id, 'integration.create', 'channel_account', id, { platform, tier: def.tier, name });
   return c.json({ id }, 201);
 });

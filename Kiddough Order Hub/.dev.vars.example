@@ -1,6 +1,16 @@
 # Copy to .dev.vars for local development. Never commit .dev.vars.
 # In production set each with: npx wrangler secret put <NAME>
 
+# Hostinger MySQL database (hPanel → Databases). All data is stored there; `npm run dev` refuses to start without it.
+# From your computer use the remote host (e.g. srvNNNN.hstgr.io) and allow your IP in hPanel → Databases → Remote MySQL.
+# On the Hostinger server itself use DB_HOST=localhost.
+DB_HOST=
+DB_PORT=3306
+DB_NAME=
+DB_USER=
+DB_PASSWORD=
+# PORT=3000
+
 # Extra secret mixed into every PIN hash (any long random string).
 PIN_PEPPER=change-me-to-a-long-random-string
 

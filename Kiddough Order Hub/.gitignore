@@ -6,3 +6,5 @@ dist/
 !.dev.vars.example
 *.log
 .env
+hostinger-deploy/
+hostinger-deploy.zip

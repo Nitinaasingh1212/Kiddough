@@ -14,7 +14,9 @@ export function redact(s: string): string {
 }
 
 export async function errText(res: Response): Promise<string> {
-  const t = await res.text().catch(() => '');
+  let t = await res.text().catch(() => '');
+  // An HTML error page (e.g. a 503 from a load balancer): keep only its text.
+  if (/^\s*</.test(t) && /<\/?(html|body|h1|head|title)\b/i.test(t)) t = t.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   return `HTTP ${res.status}${t ? `: ${redact(t).slice(0, 400)}` : ''}`;
 }
 

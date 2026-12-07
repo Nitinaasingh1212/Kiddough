@@ -128,7 +128,8 @@ try {
         PDO::ATTR_EMULATE_PREPARES => false
     ]);
 } catch (Throwable $e) {
-    sendJson(500, ['ok' => false, 'error' => 'Database connection failed: ' . $e->getMessage()]);
+    error_log('SmartFill DB connection failed: ' . $e->getMessage());
+    sendJson(500, ['ok' => false, 'error' => 'Database connection failed. Check DB_* values in config.php.']);
 }
 
 $resource = (string)($_GET['resource'] ?? '');
@@ -213,7 +214,8 @@ if ($resource === 'profiles' && $method === 'POST') {
         sendJson(200, ['ok' => true, 'savedProfiles' => count($ids)]);
     } catch (Throwable $e) {
         $pdo->rollBack();
-        sendJson(500, ['ok' => false, 'error' => 'Failed to save profiles: ' . $e->getMessage()]);
+        error_log('SmartFill save profiles failed: ' . $e->getMessage());
+        sendJson(500, ['ok' => false, 'error' => 'Failed to save profiles.']);
     }
 }
 

@@ -96,11 +96,26 @@ async function checkAmazon(cred: Cred, settings: Record<string, unknown>): Promi
     headers: { 'x-amz-access-token': access_token, accept: 'application/json' },
     signal: AbortSignal.timeout(TIMEOUT),
   });
-  if (!res.ok) return bad(`SP-API call failed: ${await errText(res)}`);
-  const body = (await res.json()) as { payload?: { marketplace: { id: string; name?: string }; participation: { isParticipating: boolean } }[] };
-  const india = body.payload?.find((p) => p.marketplace.id === AMAZON_IN_MARKETPLACE);
-  if (!india) return bad('Connected, but this seller account is not registered on Amazon.in (A21TJRUUN4KGV)');
-  if (!india.participation.isParticipating) return bad('Connected, but the seller is not currently participating on Amazon.in');
+  let via = 'SP-API, EU endpoint';
+  if (res.status === 403) {
+    // The Sellers API needs a role this app may not have. Order intake only needs the Orders API
+    // (role "Inventory and Order Tracking"), so ask that instead: one order from the last day, Amazon.in only.
+    const p = new URLSearchParams({ marketplaceIds: AMAZON_IN_MARKETPLACE, createdAfter: new Date(Date.now() - 86_400_000).toISOString(), maxResultsPerPage: '1' });
+    const ordersRes = await fetch(`${AMAZON_EU_ENDPOINT}/orders/2026-01-01/orders?${p}`, {
+      headers: { 'x-amz-access-token': access_token, accept: 'application/json' },
+      signal: AbortSignal.timeout(TIMEOUT),
+    });
+    if (!ordersRes.ok) {
+      return bad(`SP-API call failed: ${await errText(ordersRes)}. The app needs the role "Inventory and Order Tracking" (Seller Central → Develop Apps); after changing roles, authorize the app again and save the new refresh token.`);
+    }
+    via = 'Orders API; Sellers API role not granted, which order intake does not need';
+  } else {
+    if (!res.ok) return bad(`SP-API call failed: ${await errText(res)}`);
+    const body = (await res.json()) as { payload?: { marketplace: { id: string; name?: string }; participation: { isParticipating: boolean } }[] };
+    const india = body.payload?.find((p) => p.marketplace.id === AMAZON_IN_MARKETPLACE);
+    if (!india) return bad('Connected, but this seller account is not registered on Amazon.in (A21TJRUUN4KGV)');
+    if (!india.participation.isParticipating) return bad('Connected, but the seller is not currently participating on Amazon.in');
+  }
 
   const renewal = typeof settings.auth_renewal_date === 'string' ? Date.parse(settings.auth_renewal_date) : NaN;
   if (Number.isFinite(renewal)) {
@@ -108,7 +123,7 @@ async function checkAmazon(cred: Cred, settings: Record<string, unknown>): Promi
     if (days < 0) return bad(`SP-API authorization renewal was due ${-days} day(s) ago: renew it in Seller Central → Manage your apps`);
     if (days <= 14) return ok(`Connected to Amazon.in. WARNING: authorization renewal due in ${days} day(s).`, { renewalDueInDays: days });
   }
-  return ok('Connected to Amazon.in (SP-API, EU endpoint)');
+  return ok(`Connected to Amazon.in (${via})`);
 }
 
 export function flipkartBase(settings: Record<string, unknown>) {
