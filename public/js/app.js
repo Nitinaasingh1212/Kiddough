@@ -320,7 +320,12 @@
       var rb = groups[b].filter(function (r) { return r.status === 'runout'; }).length;
       return rb - ra || groups[b].length - groups[a].length;
     });
-    box.innerHTML = note + order.map(function (sid) { return supplierBlock(S.suppliersById[sid], groups[sid]); }).join('');
+    var c = collapsedSet(), nHidden = order.filter(function (sid) { return c[sid]; }).length;
+    var bar = order.length > 1 ? '<div class="sup-bar">' +
+      (nHidden < order.length ? '<button type="button" class="btn quiet small" data-act="sup-all" data-hide="1">Collapse all suppliers</button>' : '') +
+      (nHidden ? '<button type="button" class="btn quiet small" data-act="sup-all" data-hide="0">Expand all (' + nHidden + ' hidden)</button>' : '') +
+      '</div>' : '';
+    box.innerHTML = note + bar + order.map(function (sid) { return supplierBlock(S.suppliersById[sid], groups[sid]); }).join('');
   }
 
   function supplierTotals(sup) {
@@ -355,11 +360,63 @@
       E.fmtDate(E.addMonths(asOf, sup.leadMonths)) + '</span></div>';
   }
 
+  // Hidden suppliers (folded to their header), remembered in this browser
+  function collapsedSet() {
+    if (!S.collapsed) { try { S.collapsed = JSON.parse(localStorage.getItem('reorder.collapsed') || '{}') || {}; } catch (e) { S.collapsed = {}; } }
+    return S.collapsed;
+  }
+  function saveCollapsed() { try { localStorage.setItem('reorder.collapsed', JSON.stringify(S.collapsed || {})); } catch (e) { /* private mode */ } }
+
+  function toggleSupplier(sid) {
+    var c = collapsedSet();
+    var hiding = !c[sid];
+    if (hiding) c[sid] = true; else delete c[sid];
+    saveCollapsed();
+    renderSupplierList();
+    var me = document.querySelector('section.supplier[data-sup="' + sid + '"]');
+    if (hiding && me) {   // hidden: go on to the next supplier
+      var next = me.nextElementSibling;
+      while (next && !next.matches('section.supplier')) next = next.nextElementSibling;
+      (next || me).scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function setAllCollapsed(hide) {
+    S.collapsed = {};
+    if (hide) visibleRows().forEach(function (r) { S.collapsed[r.supplier.id] = true; });
+    saveCollapsed();
+    renderSupplierList();
+  }
+
+  function approvedLines(sid) {
+    return S.results.filter(function (r) { var d = decision(r.id); return r.supplier.id === sid && d && d.action === 'approved'; });
+  }
+
+  function clearApproved(sid) {
+    var lines = approvedLines(sid), sup = S.suppliersById[sid];
+    if (!lines.length) return;
+    if (!window.confirm('Clear all ' + lines.length + ' approved line' + (lines.length > 1 ? 's' : '') + ' for ' + sup.name + '?\nThey go back to the suggested quantities. Skipped lines stay skipped.')) return;
+    lines.forEach(function (r) {
+      var before = S.data.decisions[r.id];
+      delete S.data.decisions[r.id];
+      API.saveDecision({ productId: r.id, supplier: sid, action: 'undo', at: new Date().toISOString() })
+        .catch(function (e) { S.data.decisions[r.id] = before; renderSupplierList(); updateCounts(); toast('Not cleared: ' + e.message); });
+    });
+    renderSupplierList(); updateCounts();
+    toast('Cleared ' + lines.length + ' approved line' + (lines.length > 1 ? 's' : '') + ' for ' + firstName(sup) + '.');
+  }
+
   function supplierBlock(sup, rows) {
     var t = supplierTotals(sup);
-    return '<section class="supplier" aria-labelledby="sup-' + sup.id + '">' +
+    var hidden = !!collapsedSet()[sup.id];
+    var nApproved = approvedLines(sup.id).length;
+    return '<section class="supplier' + (hidden ? ' collapsed' : '') + '" data-sup="' + sup.id + '" aria-labelledby="sup-' + sup.id + '">' +
       '<header class="supplier-head">' +
-        '<div><h2 id="sup-' + sup.id + '">' + esc(sup.name) + '</h2>' +
+        '<div><h2 id="sup-' + sup.id + '"><button type="button" class="sup-toggle" data-act="sup-toggle" data-sup="' + sup.id + '" aria-expanded="' + !hidden + '"' +
+          ' title="' + (hidden ? 'Show' : 'Hide') + ' ' + esc(firstName(sup)) + '\'s ' + rows.length + ' lines">' +
+          '<span class="chev" aria-hidden="true">▾</span>' + esc(sup.name) +
+          (hidden ? '<span class="sup-count">' + rows.length + ' line' + (rows.length > 1 ? 's' : '') + ' hidden' + (nApproved ? ', ' + nApproved + ' approved' : '') + '</span>' : '') +
+          '</button></h2>' +
           '<p>' + esc(sup.origin) + '. ' + esc(sup.makes || '') + '. Orders take about ' + E.fmtMonths(sup.leadMonths) +
           ' to land; target is ' + E.fmtMonths(sup.targetMonths) + ' of stock.</p>' +
           (sup.note ? '<p class="error">' + esc(sup.note) + '</p>' : '') + '</div>' +
@@ -375,11 +432,14 @@
           '<button type="button" class="btn primary" data-act="draft" data-sup="' + sup.id + '"' + (t.approved ? '' : ' disabled') + '>' +
             'Create order draft' + (t.approved ? ' (' + t.approved + ')' : '') + '</button>' +
           (S.data.catalogue && S.data.catalogue[sup.id] ? '<a class="btn" href="#/build?supplier=' + sup.id + '" title="PO and suggested PI in ' + esc(firstName(sup)) + '\'s own file">Build order</a>' : '') +
+          (nApproved ? '<button type="button" class="btn quiet" data-act="clear-approved" data-sup="' + sup.id + '" title="Undo every approval for ' +
+            esc(firstName(sup)) + '">Clear approved (' + nApproved + ')</button>' : '') +
         '</div>' +
       '</header>' +
-      '<div class="cols" aria-hidden="true"><span>Product</span><span class="r">Sale a month</span><span class="r">In stock</span>' +
-        '<span class="r">On order</span>' + axisHTML(sup) + '<span class="r">Order qty</span><span></span></div>' +
-      rows.map(lineHTML).join('') +
+      (hidden ? '' :
+        '<div class="cols" aria-hidden="true"><span>Product</span><span class="r">Sale a month</span><span class="r">In stock</span>' +
+          '<span class="r">On order</span>' + axisHTML(sup) + '<span class="r">Order qty</span><span></span></div>' +
+        rows.map(lineHTML).join('')) +
     '</section>';
   }
 
@@ -1745,6 +1805,9 @@
       case 'cancel-reason': delete S.reasonFor[id]; delete S.errors[id]; rerenderLine(id); break;
       case 'undo': saveDecision({ productId: id, action: 'undo' }); break;
       case 'approve-all': approveAll(sid); break;
+      case 'sup-toggle': toggleSupplier(sid); break;
+      case 'sup-all': setAllCollapsed(el.dataset.hide === '1'); break;
+      case 'clear-approved': clearApproved(sid); break;
       case 'draft': openDraft(sid); break;
       case 'close-draft': $dialog.close(); break;
       case 'copy-draft':

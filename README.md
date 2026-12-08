@@ -45,7 +45,7 @@ To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` ne
    - green stripes: this order, if approved
    - black line: where an order placed today would land
 
-   She can approve a line, change the quantity (a reason is required), or skip it (also with a reason). "Approve all" covers every unchanged line for that supplier. "Create order draft" opens the mail to the supplier, with the China packing checklist included.
+   She can approve a line, change the quantity (a reason is required), or skip it (also with a reason). "Approve all" covers every unchanged line for that supplier. Supplier headers can be collapsed to move through the list, and "Clear approved" removes all approvals for one supplier after confirmation. "Create order draft" opens the mail to the supplier, with the China packing checklist included.
 2. **Open orders** (`#/orders`): every supplier order with its stage (PI confirmed → … → In Lucknow), the documents received, the next step, and the expected arrival date. The arrival dates set where shipments sit on the order list bars.
 3. **Mails** (`#/mail`): three columns.
    - Left: mail types (supplier orders, shipping and customs, payments, warehouse, delivery issues, return authorisation), with counts still to handle.
