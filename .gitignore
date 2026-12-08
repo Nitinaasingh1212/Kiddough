@@ -17,3 +17,7 @@ mail-pipeline/watch.lock
 /PI--*.xlsx
 # saved page source of the HDFC form (from a signed-in session): keep it out of git
 Details auto fill extension/view-souce.text
+/view-source.txt
+# the built extension you load in Edge: it has the sync API token built in
+/smartfill-extension/
+Details auto fill extension/dist/

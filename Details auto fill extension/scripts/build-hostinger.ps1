@@ -120,6 +120,7 @@ $null = ($manifest | ConvertFrom-Json)   # still valid JSON?
 $constPath = Join-Path $extOut 'core\constants.js'
 $const = [IO.File]::ReadAllText($constPath, $utf8)
 $const = $const -replace "const DEFAULT_DATABASE_API_URL = '[^']*';", "const DEFAULT_DATABASE_API_URL = '$apiUrl';"
+$const = $const -replace "const DEFAULT_DATABASE_API_TOKEN = '[^']*';", "const DEFAULT_DATABASE_API_TOKEN = '$token';"   # the extension syncs with no setup
 Write-Utf8 $constPath $const
 
 New-Zip $extOut (Join-Path $dist 'smartfill-extension.zip')

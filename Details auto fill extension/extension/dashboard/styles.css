@@ -384,6 +384,17 @@ body {
   font-weight: 600;
 }
 
+.sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
+}
+
+.sync-card .toolbar-group {
+  flex: none;
+}
+
 .toast.toast-error {
   background: #fee2e2;
   color: #991b1b;

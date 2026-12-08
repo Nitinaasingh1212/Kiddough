@@ -126,7 +126,40 @@
         </div>
       </div>
     </section>
+
   </main>
+
+  <!-- Database Sync tab: only added when the dashboard is opened as a website (the extension syncs with a built-in token) -->
+  <template id="sync-panel-template">
+    <section id="tab-sync" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Database Sync <span id="sync-status-badge" class="status-pill status-testing">Not checked</span></h2>
+          <p class="muted">Connect to your Hostinger sync API. Profiles and reports are pushed on save and pulled when the dashboard opens.</p>
+        </div>
+      </div>
+
+      <div id="sync-toast" class="toast" hidden></div>
+
+      <form id="sync-form" class="card sync-card" autocomplete="off">
+        <div class="toolbar-group">
+          <label for="sync-api-url">Sync API URL</label>
+          <input id="sync-api-url" class="toolbar-input" type="url" placeholder="https://your-domain.com/api/sync" required />
+        </div>
+        <div class="toolbar-group">
+          <label for="sync-api-token">API Token (SMARTFILL_API_TOKEN)</label>
+          <input id="sync-api-token" class="toolbar-input" type="password" placeholder="Paste the token set on the server" />
+        </div>
+        <p id="sync-last" class="muted"></p>
+        <div class="btn-group">
+          <button id="btn-sync-test" class="btn" type="button">Test Connection</button>
+          <button id="btn-sync-pull" class="btn" type="button">Pull from DB</button>
+          <button id="btn-sync-push" class="btn" type="button">Push to DB</button>
+          <button id="btn-sync-save" class="btn btn-primary" type="submit">Save &amp; Connect</button>
+        </div>
+      </form>
+    </section>
+  </template>
 
   <script src="../core/constants.js"></script>
   <script src="../core/security.js"></script>

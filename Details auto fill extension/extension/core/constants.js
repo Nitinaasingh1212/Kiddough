@@ -63,6 +63,8 @@
   };
 
   const DEFAULT_DATABASE_API_URL = 'http://127.0.0.1:4173/api/sync';
+  // Filled in by scripts/build-hostinger.ps1 for production builds; empty in source.
+  const DEFAULT_DATABASE_API_TOKEN = '';
 
   return {
     BRAND,
@@ -72,7 +74,8 @@
     FIELD_TYPES,
     STORAGE_KEYS,
     TARGET_DOMAINS,
-    DEFAULT_DATABASE_API_URL
+    DEFAULT_DATABASE_API_URL,
+    DEFAULT_DATABASE_API_TOKEN
   };
 });
 

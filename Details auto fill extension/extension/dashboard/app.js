@@ -147,6 +147,21 @@
     const ownerDoc = doc || (typeof document !== 'undefined' ? document : null);
     if (!ownerDoc) return;
 
+    // Website mode only: add the Database Sync tab so the user can enter the API token once.
+    const isHostedWeb = Boolean(hostedApiUrl());
+    const syncTemplate = ownerDoc.getElementById('sync-panel-template');
+    const tabNav = ownerDoc.querySelector('.tabs');
+    const mainEl = ownerDoc.querySelector('main');
+    if (isHostedWeb && syncTemplate && tabNav && mainEl && !ownerDoc.getElementById('tab-sync')) {
+      mainEl.appendChild(syncTemplate.content.cloneNode(true));
+      const syncTabBtn = ownerDoc.createElement('button');
+      syncTabBtn.className = 'tab';
+      syncTabBtn.type = 'button';
+      syncTabBtn.setAttribute('data-tab', 'sync');
+      syncTabBtn.textContent = 'Database Sync';
+      tabNav.appendChild(syncTabBtn);
+    }
+
     const tabs = ownerDoc.querySelectorAll('.tab');
     const panels = ownerDoc.querySelectorAll('.tab-panel');
     tabs.forEach((tab) => {
@@ -213,8 +228,9 @@
       }
       const cfg = await Storage.getSyncConfig();
       const health = await RemoteSync.testConnection(cfg);
+      updateSyncBadge(health.ok, health.ok ? 'Connected' : health.error);
       if (!health.ok) {
-        updateDbBadge(false, 'DB Offline (Local Cache)');
+        updateDbBadge(false, cfg.apiToken ? 'DB Offline (Local Cache)' : 'DB: Token needed (Database Sync tab)');
         return;
       }
       const pullRes = await RemoteSync.pullAll(cfg);
@@ -538,10 +554,121 @@
       });
     }
 
+    // ---------- Database Sync tab ----------
+    const syncForm = ownerDoc.getElementById('sync-form');
+    const syncUrlEl = ownerDoc.getElementById('sync-api-url');
+    const syncTokenEl = ownerDoc.getElementById('sync-api-token');
+    const syncLastEl = ownerDoc.getElementById('sync-last');
+    const syncToastEl = ownerDoc.getElementById('sync-toast');
+    const syncBadgeEl = ownerDoc.getElementById('sync-status-badge');
+
+    function updateSyncBadge(connected, label) {
+      if (!syncBadgeEl) return;
+      syncBadgeEl.className = `status-pill ${connected ? 'status-compatible' : 'status-partial'}`;
+      syncBadgeEl.textContent = connected ? 'Connected' : label || 'Not connected';
+    }
+
+    function isLocalApiUrl(url) {
+      try {
+        const host = new URL(url).hostname;
+        return host === '127.0.0.1' || host === 'localhost';
+      } catch (_err) {
+        return true;
+      }
+    }
+
+    // When the dashboard is served by the sync server itself (website), the API is on the same origin.
+    function hostedApiUrl() {
+      const loc = root.location;
+      if (!loc || (loc.protocol !== 'https:' && loc.protocol !== 'http:')) return '';
+      if (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost') return '';
+      return `${loc.origin}/api/sync`;
+    }
+
+    async function prepareSyncConfig() {
+      if (!canUseLiveDbBridge()) return;
+      const cfg = await Storage.getSyncConfig();
+      const hosted = hostedApiUrl();
+      if (hosted && (!cfg.apiUrl || isLocalApiUrl(cfg.apiUrl))) {
+        await Storage.saveSyncConfig({ apiUrl: hosted });
+      }
+      await fillSyncForm();
+      if (isHostedWeb && !cfg.apiToken) {
+        const syncTab = ownerDoc.querySelector('.tab[data-tab="sync"]');
+        if (syncTab) syncTab.click();
+        showBannerToast(syncToastEl, 'Enter your API token to load your saved profiles from the database.');
+      }
+    }
+
+    async function fillSyncForm() {
+      const cfg = await Storage.getSyncConfig();
+      if (syncUrlEl) syncUrlEl.value = cfg.apiUrl || '';
+      if (syncTokenEl) syncTokenEl.value = cfg.apiToken || '';
+      if (syncLastEl) syncLastEl.textContent = cfg.lastSyncedAt ? `Last synced: ${new Date(cfg.lastSyncedAt).toLocaleString()}` : 'Not synced yet.';
+    }
+
+    function readSyncForm() {
+      return {
+        apiUrl: syncUrlEl ? syncUrlEl.value.trim() : '',
+        apiToken: syncTokenEl ? syncTokenEl.value.trim() : ''
+      };
+    }
+
+    async function runSyncAction(action) {
+      if (!canUseLiveDbBridge()) return;
+      const formCfg = readSyncForm();
+      const checked = RemoteSync.validateSyncConfig(formCfg);
+      if (!checked.valid) {
+        updateSyncBadge(false, 'Not connected');
+        showBannerToast(syncToastEl, checked.error, true);
+        return;
+      }
+      const cfg = Object.assign(await Storage.getSyncConfig(), formCfg);
+
+      const health = await RemoteSync.testConnection(cfg);
+      updateSyncBadge(health.ok, health.ok ? 'Connected' : 'Not connected');
+      updateDbBadge(health.ok, health.ok ? 'Hostinger DB: Connected' : 'DB Offline (Local Cache)');
+      if (!health.ok) {
+        showBannerToast(syncToastEl, `Connection failed: ${health.error}`, true);
+        return;
+      }
+
+      if (action === 'test') {
+        showBannerToast(syncToastEl, `Connected: ${health.database}`);
+        return;
+      }
+
+      await Storage.saveSyncConfig(formCfg);
+      if (action === 'push') {
+        const res = await RemoteSync.pushAll(cfg);
+        showBannerToast(syncToastEl, res.ok ? `Pushed ${res.savedProfiles} profile(s) and ${res.savedReports} report(s).` : res.error, !res.ok);
+      } else {
+        const res = await RemoteSync.pullAll(cfg);
+        if (res.ok) {
+          await loadProfile();
+          await loadReports();
+        }
+        const verb = action === 'save' ? 'Saved & connected. Pulled' : 'Pulled';
+        showBannerToast(syncToastEl, res.ok ? `${verb} ${res.pulledProfiles} profile(s) and ${res.pulledReports} report(s).` : res.error, !res.ok);
+      }
+      await fillSyncForm();
+    }
+
+    if (syncForm) {
+      syncForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        runSyncAction('save');
+      });
+    }
+    [['btn-sync-test', 'test'], ['btn-sync-pull', 'pull'], ['btn-sync-push', 'push']].forEach(([id, action]) => {
+      const btn = ownerDoc.getElementById(id);
+      if (btn) btn.addEventListener('click', () => runSyncAction(action));
+    });
+
     loadReports();
     loadProfile();
     loadSecurityRules();
-    syncFromHostingerDb();
+    prepareSyncConfig().then(syncFromHostingerDb);
   }
 
   if (typeof document !== 'undefined' && document.getElementById('reports-tbody')) {

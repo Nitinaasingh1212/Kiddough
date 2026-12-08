@@ -292,7 +292,7 @@
 
   async function getSyncConfig() {
     const cfg = await rawGet(STORAGE_KEYS.REMOTE_SYNC, {});
-    return Object.assign(
+    const merged = Object.assign(
       {
         apiUrl: Constants.DEFAULT_DATABASE_API_URL || 'http://127.0.0.1:4173/api/sync',
         apiToken: '',
@@ -301,6 +301,10 @@
       },
       cfg || {}
     );
+    if (!merged.apiToken && Constants.DEFAULT_DATABASE_API_TOKEN) {
+      merged.apiToken = Constants.DEFAULT_DATABASE_API_TOKEN;
+    }
+    return merged;
   }
 
   async function saveSyncConfig(configInput) {
