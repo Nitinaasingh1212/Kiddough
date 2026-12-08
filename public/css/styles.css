@@ -259,6 +259,9 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .checks { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; }
 .checks label { display: inline-flex; gap: 5px; align-items: center; }
 .note-line { font-size: 13px; color: var(--muted); }
+.mail-sync { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 10px; font-size: 14px; color: var(--muted); max-width: 90ch; }
+.mail-sync .btn { flex: none; }
+.mail-sync.warn span { color: var(--amber-ink); }
 .order-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .order-form.arrival { display: block; border-top: 1px solid var(--line); padding-top: 12px; }
 .order-form.arrival > * + * { margin-top: 10px; }

@@ -286,7 +286,7 @@ def main():
     # put the mails on the website
     added = updated = 0
     if a.apply:
-        for i in range(0, len(payload), 300):
+        for i in range(0, max(len(payload), 1), 300):   # at least once, so the sheet knows a sync ran ("Check mail now")
             out = write(url, token, "syncMails", {"mails": payload[i:i + 300]})
             added += out.get("added", 0); updated += out.get("updated", 0)
 

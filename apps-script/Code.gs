@@ -19,6 +19,9 @@
  *     Supplier catalogue     one row per line of a supplier's PI (carton size, CBM, price); the desk can edit it
  *     PO builds              PO and suggested PI quantities saved from the Build order screen
  *
+ *   "Check mail now" on the Mails screen: kept in the script properties (not a tab). The mail computer
+ *   (mail-pipeline/watch.py) asks for ?only=mailsync every minute and runs the mail fetch and sync when asked.
+ *
  * Set up (once):
  *   1. In the Google Sheet: Extensions → Apps Script. Replace everything in Code.gs with this file.
  *   2. Project Settings (gear icon) → Script properties → Add script property:
@@ -80,6 +83,12 @@ function doGet(e) {
     if (!e || !e.parameter || e.parameter.token !== token_()) {
       return reply({ ok: false, error: 'Wrong or missing token. The Worker\'s SHEET_TOKEN must match TOKEN in the script properties.' });
     }
+    // ?only=mailsync: the small status the mail computer (mail-pipeline/watch.py) asks for every minute,
+    // to see whether someone pressed "Check mail now" on the website
+    if (e.parameter.only === 'mailsync') {
+      if (e.parameter.from === 'watch') PropertiesService.getScriptProperties().setProperty('MAIL_WATCH_SEEN', String(Date.now()));
+      return reply({ ok: true, mailSync: mailSyncState_() });
+    }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
     const planning = firstColumns(tab(ss, TABS.planning), 13);
@@ -119,6 +128,7 @@ function doGet(e) {
       archived: readArchivedIds(ss),
       mails: readMails(ss),
       mailsSyncedAt: PropertiesService.getScriptProperties().getProperty('MAILS_SYNCED_AT') || null,
+      mailSync: mailSyncState_(),
       replies: readTable(ss, TABS.replies, REPLY_HEAD, ['id', 'mailId', 'to', 'cc', 'subject', 'body', 'by', 'on', 'status', 'note', 'doneOn']),
       catalogue: readTable(ss, TABS.catalogue, CAT_HEAD, ['supplier', 'row', 'no', 'item', 'desc', 'asin', 'productId', 'perCarton',
         'piecesPerUnit', 'cartonSize', 'cbm', 'nw', 'gw', 'price', 'note']),
@@ -215,6 +225,8 @@ function doPost(e) {
     else if (body.action === 'replyStatus') out = replyStatus(ctx, body);
     else if (body.action === 'setCatalogue') out = setCatalogue(ctx, body);
     else if (body.action === 'saveBuild') out = saveBuild(ctx, body);
+    else if (body.action === 'requestMailSync') out = requestMailSync(ctx, body);
+    else if (body.action === 'mailSyncStatus') out = mailSyncStatus(ctx, body);
     else throw new Error('Unknown change "' + body.action + '".');
     return reply(Object.assign({ ok: true, changed: ctx.log.length }, out));
   } catch (err) {
@@ -257,9 +269,48 @@ function syncMails(ctx, b) {
   sh.getRange(1, 1, 1, width).setValues([MAIL_HEAD]);   // tabs made before a column was added get its title
   if (rows.length) sh.getRange(2, 1, rows.length, width).setValues(rows);
   const when = stamp(ctx);
-  PropertiesService.getScriptProperties().setProperty('MAILS_SYNCED_AT', when);
+  PropertiesService.getScriptProperties().setProperties({ MAILS_SYNCED_AT: when, MAILS_SYNCED_MS: String(Date.now()) });
   if (added || updated) ctx.log.push([when, ctx.who, ctx.action, TABS.mails, '', '', '', added + ' added, ' + updated + ' updated']);
   return { added: added, updated: updated, total: rows.length };
+}
+
+// "Check mail now" on the website. The mail computer (mail-pipeline/watch.py) looks for this every minute,
+// fetches the mailbox and syncs straight away, and tells the sheet how it went (mailSyncStatus).
+// A request is waiting until a sync of the mails finishes after it, or the mail computer says it failed.
+function mailSyncState_() {
+  const p = PropertiesService.getScriptProperties();
+  const req = parseJson(p.getProperty('MAIL_SYNC_REQUEST'), null);
+  const syncedMs = Number(p.getProperty('MAILS_SYNCED_MS') || 0);
+  return {
+    syncedAt: p.getProperty('MAILS_SYNCED_AT') || null,
+    syncedMs: syncedMs || null,
+    watchSeenMs: Number(p.getProperty('MAIL_WATCH_SEEN') || 0) || null,
+    request: req,
+    pending: !!(req && req.id > syncedMs && req.status !== 'failed')
+  };
+}
+
+function requestMailSync(ctx, b) {
+  const now = mailSyncState_();
+  if (now.pending) return { mailSync: now, already: true };
+  const req = { id: Date.now(), at: stamp(ctx), by: ctx.who, status: 'asked' };
+  PropertiesService.getScriptProperties().setProperty('MAIL_SYNC_REQUEST', JSON.stringify(req));
+  ctx.log.push([req.at, ctx.who, ctx.action, TABS.mails, '', '', '', 'asked the mail computer to check the mailbox now']);
+  return { mailSync: mailSyncState_() };
+}
+
+// From the mail computer: 'running' when it starts on a request, 'failed' (with why) if the fetch or sync failed
+function mailSyncStatus(ctx, b) {
+  need(b, ['id', 'status']);
+  const p = PropertiesService.getScriptProperties();
+  const req = parseJson(p.getProperty('MAIL_SYNC_REQUEST'), null);
+  if (!req || String(req.id) !== String(b.id)) return { stale: true, mailSync: mailSyncState_() };
+  req.status = String(b.status);
+  req.error = String(b.error || '').slice(0, 300);
+  req.statusAt = stamp(ctx);
+  p.setProperty('MAIL_SYNC_REQUEST', JSON.stringify(req));
+  if (req.status === 'failed') ctx.log.push([req.statusAt, ctx.who, ctx.action, TABS.mails, '', '', '', 'mail check failed: ' + req.error]);
+  return { mailSync: mailSyncState_() };
 }
 
 // From the website: a reply typed by a desk user. The mail pipeline picks up "queued" rows and saves each one

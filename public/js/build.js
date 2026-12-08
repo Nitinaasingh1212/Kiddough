@@ -22,22 +22,34 @@
   function sup(id) { return S().suppliersById[id]; }
   function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function niceDate(iso) { var p = iso.split('-'); return p[2] + '-' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+p[1] - 1] + '-' + p[0]; }
+  // the date as the supplier's file writes it: Jenny "07-Dec-2026", Sarah "Date:20261207", May a real Excel date
+  function fileDate(iso, format) {
+    var p = iso.split('-');
+    if (format === 'serial') return Math.round((Date.UTC(+p[0], +p[1] - 1, +p[2]) - Date.UTC(1899, 11, 30)) / 86400000);
+    if (format === 'Date:YYYYMMDD') return 'Date:' + p[0] + p[1] + p[2];
+    return niceDate(iso);
+  }
   function round2(x) { return Math.round(x * 100) / 100; }
+  function who() { return (cat() && cat().numberFrom) || C.firstName(sup(B.supplier)); }
 
   // ---------------- the numbers for one line
   // Everything on screen is in our packs. Only the downloaded files are in the supplier's units
   // (pieces for bulk items: a pack of 10 corner guards is 10 pieces on Jenny's PI).
+  // A line with no carton size on the PI (Sarah's rods and spare parts, May's holders) isn't rounded to
+  // cartons and adds no cartons or CBM.
   function lineFor(x) {
     var r = x.productId ? S().byId[x.productId] : null;
     var po = B.po[x.row] || 0;
-    var pieces = x.piecesPerUnit || 1, per = x.perCarton || 1, perPacks = per / pieces;   // one carton, in our packs
-    var piAuto = po > 0 ? Math.ceil(po / perPacks - 1e-9) * perPacks : 0;                  // rounded up to full cartons
+    var boxed = x.perCarton > 0, pieces = x.piecesPerUnit || 1;
+    var perPacks = boxed ? x.perCarton / pieces : 1;                                       // one carton, in our packs
+    var piAuto = po > 0 ? (boxed ? Math.ceil(po / perPacks - 1e-9) * perPacks : po) : 0;     // rounded up to full cartons
     var pi = B.piEdited[x.row] ? (B.pi[x.row] || 0) : piAuto;
-    var cartons = pi / perPacks;
+    var cartons = boxed ? pi / perPacks : 0;
     return { x: x, r: r, po: po, pi: pi, piAuto: piAuto, cartons: cartons, cbm: cartons * (x.cbm || 0), amount: pi * pieces * (x.price || 0),
-      poPieces: po * pieces, piPieces: pi * pieces, perPacks: perPacks,
-      fractional: po > 0 && Math.abs(po / perPacks - Math.round(po / perPacks)) > 1e-9 };
+      poPieces: po * pieces, piPieces: pi * pieces, perPacks: perPacks, boxed: boxed,
+      fractional: boxed && po > 0 && Math.abs(po / perPacks - Math.round(po / perPacks)) > 1e-9 };
   }
+  function cartonsText(l) { return !l.pi ? '' : l.boxed ? String(round2(l.cartons)) : '–'; }
   function lines() { return cat().rows.map(lineFor); }
   function totals(ls) {
     var t = { cartons: 0, cbm: 0, amount: 0, lines: 0 };
@@ -112,7 +124,7 @@
     var c = cat().container || { cbm: 30, tolerance: 1 }, lo = c.cbm - c.tolerance, hi = c.cbm + c.tolerance;
     var items = [];
     if (t.cbm < lo) {
-      items = ls.filter(function (l) { return l.r && l.r.status !== 'nodata' && l.x.cbm; })
+      items = ls.filter(function (l) { return l.r && l.r.status !== 'nodata' && l.boxed && l.x.cbm; })
         .sort(function (a, b) { return (a.r.firstOut || '9999') < (b.r.firstOut || '9999') ? -1 : (a.r.firstOut || '9999') > (b.r.firstOut || '9999') ? 1 : (a.r.coverTotal || 0) - (b.r.coverTotal || 0); })
         .slice(0, 6).map(function (l) {
           var add = (l.x.perCarton || 1) / (l.x.piecesPerUnit || 1);
@@ -123,7 +135,7 @@
       return items.length ? '<div class="bo-suggest"><h3>Worth adding, soonest to run out first</h3><ul>' + items.join('') + '</ul></div>' : '';
     }
     if (t.cbm > hi) {
-      items = ls.filter(function (l) { return l.po > 0 && l.r; })
+      items = ls.filter(function (l) { return l.po > 0 && l.r && l.boxed && l.x.cbm; })
         .sort(function (a, b) { return (b.r.coverTotal || 0) - (a.r.coverTotal || 0); })
         .slice(0, 6).map(function (l) {
           var cut = (l.x.perCarton || 1) / (l.x.piecesPerUnit || 1);
@@ -147,7 +159,7 @@
       '<td class="r"><input class="qty-input' + (B.piEdited[x.row] ? ' edited' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-bo="pi" data-row="' + x.row + '" value="' + (l.pi || '') + '" aria-label="PI quantity in packs">' +
         (unit ? '<span class="bo-sub" data-out="pcs">' + pcsNote(l) + '</span>' : '') +
         (l.fractional ? '<span class="bo-sub warn">PO isn\'t whole cartons</span>' : '') + '</td>' +
-      '<td class="r" data-out="cartons">' + (l.pi ? round2(l.cartons) : '') + '</td>' +
+      '<td class="r" data-out="cartons"' + (l.boxed ? '' : ' title="No carton size on the PI: not rounded, no CBM"') + '>' + cartonsText(l) + '</td>' +
       '<td class="r" data-out="cbm">' + (l.pi ? round2(l.cbm) : '') + '</td>' +
       '<td class="r" data-out="amount">' + (l.pi ? '$' + C.fmt(l.amount) : '') + '</td></tr>';
   }
@@ -159,6 +171,10 @@
       $main.innerHTML = '<section class="day"><h1>Build order</h1><p class="lede">No supplier has a PI catalogue yet. Run tools/make_catalogue.py with the supplier\'s PI file.</p></section>';
       return;
     }
+    // #/build?supplier=sarah (the Build order button on a supplier's card) opens that supplier once
+    var asked = (/[?&]supplier=([^&]+)/.exec(location.hash) || [])[1];
+    if (asked && withCat.indexOf(asked) >= 0 && (!B || B.supplier !== asked)) start(asked);
+    if (asked) history.replaceState(null, '', '#/build');
     if (!B || withCat.indexOf(B.supplier) < 0) start(withCat[0]);
     followApprovals();
     var s = sup(B.supplier), ls = lines(), t = totals(ls);
@@ -169,12 +185,13 @@
     $main.innerHTML =
       '<section class="day"><h1>Build order</h1>' +
         '<p class="lede">Turn the approved quantities into ' + C.esc(C.firstName(s)) + '\'s PO and a suggested PI. PO quantities are in our packs; ' +
-        'PI qty is rounded up to full cartons. Everything here is in our packs; only the two downloads (' + C.esc(C.firstName(s)) + '\'s own file, filled in) are in her units, so a pack of 10 corner guards is 10 pieces there.</p></section>' +
+        'PI qty is rounded up to full cartons (lines with no carton size on her PI are left as they are). Both downloads are ' + C.esc(C.firstName(s)) + '\'s own file (' + C.esc(cat().source || 'her PI') + '), filled in' +
+        (cat().rows.some(function (x) { return x.piecesPerUnit > 1; }) ? ', in her units: a pack of 10 corner guards is 10 pieces there' : '') + '.</p></section>' +
       '<section class="panel bo-head">' +
         '<div class="bo-fields">' +
           '<label class="field">Supplier<select data-bo="supplier">' + withCat.map(function (k) { return '<option value="' + k + '"' + (k === B.supplier ? ' selected' : '') + '>' + C.esc(sup(k).name) + '</option>'; }).join('') + '</select></label>' +
           '<label class="field">PO number<input type="text" data-bo="poNo" value="' + C.esc(B.poNo) + '"></label>' +
-          '<label class="field">PI number (empty: Jenny gives it)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '" placeholder="leave empty"></label>' +
+          '<label class="field">PI number (empty: ' + C.esc(who()) + ' gives it)<input type="text" data-bo="piNo" value="' + C.esc(B.piNo) + '" placeholder="leave empty"></label>' +
           '<label class="field">Date<input type="date" data-bo="date" value="' + B.date + '"></label>' +
         '</div>' +
         (B.openedDraft
@@ -212,7 +229,7 @@
       tr.classList.toggle('on', l.pi > 0);
       var piIn = tr.querySelector('[data-bo="pi"]');
       if (piIn && document.activeElement !== piIn) piIn.value = l.pi || '';
-      tr.querySelector('[data-out="cartons"]').textContent = l.pi ? round2(l.cartons) : '';
+      tr.querySelector('[data-out="cartons"]').textContent = cartonsText(l);
       var pcs = tr.querySelector('[data-out="pcs"]'); if (pcs) pcs.textContent = pcsNote(l);
       tr.querySelector('[data-out="cbm"]').textContent = l.pi ? round2(l.cbm) : '';
       tr.querySelector('[data-out="amount"]').textContent = l.pi ? '$' + C.fmt(l.amount) : '';
@@ -273,11 +290,12 @@
         values[c.cells.qty + x.row] = kind === 'po' ? (l.poPieces || null) : (l.piPieces || null);
         if (x.asinFixed) values[c.cells.asin + x.row] = x.asin;
       });
-      values[c.cells.number] = kind === 'po' ? B.poNo : (B.piNo || null);   // the PI number is Jenny's to give
-      values[c.cells.date] = niceDate(B.date);
+      values[c.cells.number] = kind === 'po' ? B.poNo : (B.piNo || null);   // the PI number is the supplier's to give
+      values[c.cells.date] = fileDate(B.date, c.dateFormat);
       if (kind === 'po') { values[c.cells.title] = 'PURCHASE ORDER'; values[c.cells.numberLabel] = 'PO No:'; }
-      formulas[c.cells.qty + c.totalsRow] = 'SUM(' + c.cells.qty + c.firstRow + ':' + c.cells.qty + c.lastRow + ')';   // the template's total missed the last row
-      var blob = await root.XlsxFill.fill(await res.arrayBuffer(), { values: values, formulas: formulas });
+      // the templates' totals miss lines: Jenny's the last row, Sarah's the bed rails (row 18 has no qty total), May's the spring
+      formulas[c.cells.qty + c.totalsRow] = 'SUM(' + c.cells.qty + c.firstRow + ':' + c.cells.qty + c.lastRow + ')';
+      var blob = await root.XlsxFill.fill(await res.arrayBuffer(), { sheet: c.sheet, alsoSheets: c.alsoSheets, values: values, formulas: formulas });
       var name = C.firstName(sup(B.supplier)) + ' ' + (kind === 'po' ? 'PO ' + B.poNo : 'suggested PI' + (B.piNo ? ' ' + B.piNo : '')) + ' ' + B.date + '.xlsx';
       var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]+/g, '-');
       document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);

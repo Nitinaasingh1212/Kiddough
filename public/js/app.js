@@ -90,6 +90,7 @@
       API.whoAmI().then(function (email) { S.signedIn = email; renderChrome(); });
       // after every change written to the sheet, read it back so everyone's view is the sheet's
       window.addEventListener('sheet-written', function () { setTimeout(function () { readSheet('quiet'); }, 300); });
+      if (S.data.mailSync && S.data.mailSync.pending) watchMailSync();   // someone already asked for a mail check
     }
   }
 
@@ -124,6 +125,7 @@
       S.sheetError = null;
       if (feed._sig === S.data.sheetSig) {
         S.data.sheet.readAt = feed.readAt;
+        if (feed.mailSync) S.data.mailSync = feed.mailSync;   // when the mail computer last looked in
         S.data.sources.forEach(function (src) { if (src.id === 'sheet') { src.time = feed.readAt; src.updated = window.SheetSync.localDate(feed.readAt); } });
         renderChrome();
         if (manual === true) toast('No changes in the sheet. Read at ' + clock(feed.readAt) + '.');
@@ -372,7 +374,7 @@
           '<button type="button" class="btn" data-act="approve-all" data-sup="' + sup.id + '">Approve all</button>' +
           '<button type="button" class="btn primary" data-act="draft" data-sup="' + sup.id + '"' + (t.approved ? '' : ' disabled') + '>' +
             'Create order draft' + (t.approved ? ' (' + t.approved + ')' : '') + '</button>' +
-          (S.data.catalogue && S.data.catalogue[sup.id] ? '<a class="btn" href="#/build" title="PO and suggested PI in ' + esc(firstName(sup)) + '\'s own file">Build order</a>' : '') +
+          (S.data.catalogue && S.data.catalogue[sup.id] ? '<a class="btn" href="#/build?supplier=' + sup.id + '" title="PO and suggested PI in ' + esc(firstName(sup)) + '\'s own file">Build order</a>' : '') +
         '</div>' +
       '</header>' +
       '<div class="cols" aria-hidden="true"><span>Product</span><span class="r">Sale a month</span><span class="r">In stock</span>' +
@@ -708,6 +710,30 @@
     return html;
   }
 
+  // A PI in the supplier's own layout (catalogue: qty and item columns, number cell). Each catalogue line is
+  // found on its template row if the item text is the same there, else on the only row with that text.
+  // null when too few lines are found: the file isn't in this supplier's layout.
+  function catalogueLines(rows, cat) {
+    if (!cat || !cat.cells || !cat.cells.item || !cat.cells.qty) return null;
+    var low = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase(); };
+    var colIdx = function (letters) { var n = 0; for (var i = 0; i < letters.length; i++) n = n * 26 + letters.charCodeAt(i) - 64; return n - 1; };
+    var qc = colIdx(cat.cells.qty), ic = colIdx(cat.cells.item), byText = {}, found = 0, lines = [], unmatched = [];
+    rows.forEach(function (r, i) { var t = low((r || [])[ic]); if (t) (byText[t] = byText[t] || []).push(i); });
+    cat.rows.forEach(function (x) {
+      var t = low(x.item);
+      var i = low((rows[x.row - 1] || [])[ic]) === t ? x.row - 1 : (byText[t] || []).length === 1 ? byText[t][0] : -1;
+      if (i < 0) return;
+      found++;
+      var q = Number((rows[i] || [])[qc]);
+      if (!(q > 0)) return;
+      if (!x.productId) { unmatched.push(x.item); return; }
+      lines.push({ productId: x.productId, qty: Math.round(q / (x.piecesPerUnit || 1)), fileQty: q });
+    });
+    if (found < Math.max(3, cat.rows.length / 2)) return null;
+    var m = /^([A-Z]+)(\d+)$/.exec(cat.cells.number || ''), number = m ? (rows[+m[2] - 1] || [])[colIdx(m[1])] : null;
+    return { lines: lines, unmatched: unmatched, number: number != null && String(number).trim() ? String(number).trim() : null };
+  }
+
   async function readPiFile(id, file) {
     var o = S.ordersById[id], kind = (document.getElementById('pu-kind') || {}).value || 'pi';
     S.piUpload = { orderId: id, kind: kind, fileName: file.name, reading: true };
@@ -722,7 +748,15 @@
         var q = r.findIndex(function (x) { return /^(total qty|total quantity|qty|quantity|pcs|total pcs)\b/.test(x) && !/per carton|per ctn/.test(x); });
         if (a >= 0 && q >= 0) { hi = i; cA = a; cQ = q; cI = r.indexOf('item'); }
       }
-      if (hi < 0) throw new Error('No header row with "ASIN" and a quantity column (like "Total QTY") in the first sheet.');
+      if (hi < 0) {
+        // no ASIN column: Sarah's and May's files. Read them by their own layout (js/catalogue.js)
+        var byLayout = catalogueLines(rows, (S.data.catalogue || {})[o.supplier]);
+        if (!byLayout) throw new Error('No header row with "ASIN" and a quantity column (like "Total QTY") in the first sheet, and it isn\'t in ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout either.');
+        if (!byLayout.lines.length) throw new Error('It is ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout, but no line on the site has a quantity in it.');
+        S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: byLayout.number, lines: byLayout.lines, unmatched: byLayout.unmatched };
+        renderOrders();
+        return;
+      }
       var number = null;
       for (var j = 0; j < hi && !number; j++) {
         (rows[j] || []).forEach(function (v, c) {
@@ -875,6 +909,61 @@
   }
 
   // which of the views a mail is in: needs you, updated by mail (and nothing left to do), or filed / handled
+  // ---------- "Check mail now": the mail computer (mail-pipeline/watch.py) looks for the request every minute,
+  // then fetches the mailbox and syncs. The request and how it went are kept by the sheet script.
+  function mailSyncHTML() {
+    if (!API.writes) return '';
+    var ms = S.data.mailSync || {}, req = ms.request || {};
+    var hhmm = function (s) { return esc(String(s || '').slice(11, 16)); };
+    var seen = ms.watchSeenMs ? Math.round((Date.now() - ms.watchSeenMs) / 60000) : null;
+    var asleep = seen == null || seen > 5;
+    var asleepText = seen == null
+      ? 'The mail computer hasn\'t looked in yet: on it, start mail-pipeline\\start-mail-sync.bat.'
+      : 'The mail computer last looked in ' + seen + ' minutes ago: is start-mail-sync.bat still running there?';
+    var text, warn = false;
+    if (ms.pending && req.status === 'running') text = 'Checking the mailbox now (asked by ' + esc(req.by) + ' at ' + hhmm(req.at) + '). New mails show here in a minute or two.';
+    else if (ms.pending) {
+      text = 'Asked by ' + esc(req.by) + ' at ' + hhmm(req.at) + '. Waiting for the mail computer to pick it up: it looks every minute.';
+      if (asleep) { warn = true; text += ' ' + asleepText; }
+    } else if (req.status === 'failed' && req.id > (ms.syncedMs || 0)) {
+      warn = true;
+      text = 'The check asked at ' + hhmm(req.at) + ' failed: ' + esc(req.error || 'no reason given') + '. Details are in mail-pipeline/out/watch.log on the mail computer.';
+    } else {
+      text = (ms.syncedAt ? 'Last read from the mailbox at ' + hhmm(ms.syncedAt) + ' on ' + esc(E.fmtDate(ms.syncedAt.slice(0, 10))) + '.' : 'Not read from the mailbox yet.') +
+        (asleep ? ' ' + asleepText : ' The mail computer also reads it by itself every 10 minutes.');
+      warn = asleep;
+    }
+    return '<div class="mail-sync' + (warn ? ' warn' : '') + '"><button type="button" class="btn small" data-act="mail-sync"' + (ms.pending ? ' disabled' : '') + '>' +
+      (ms.pending ? 'Checking…' : 'Check mail now') + '</button><span>' + text + '</span></div>';
+  }
+
+  async function requestMailSync() {
+    try {
+      var out = await API.requestMailSync();
+      if (out.mailSync) S.data.mailSync = out.mailSync;
+      toast(out.already ? 'Already asked: waiting for the mail computer' : 'Asked the mail computer to check the mailbox now');
+      watchMailSync();
+      if (S.view === 'mail') renderMail();
+    } catch (e) { toast('Could not ask for a mail check: ' + e.message); }
+  }
+
+  // while a check is waiting: read the sheet every 15 seconds (for up to 10 minutes), so the new mails show soon
+  function watchMailSync() {
+    clearInterval(S.mailSyncTimer);
+    var until = Date.now() + 10 * 60000;
+    S.mailSyncTimer = setInterval(function () {
+      if (Date.now() > until) { clearInterval(S.mailSyncTimer); S.mailSyncTimer = null; return; }
+      readSheet('quiet').then(function () {
+        var ms = S.data.mailSync || {};
+        if (ms.pending || !S.mailSyncTimer) return;
+        clearInterval(S.mailSyncTimer); S.mailSyncTimer = null;
+        var req = ms.request || {};
+        toast(req.status === 'failed' && req.id > (ms.syncedMs || 0) ? 'The mail check failed: ' + (req.error || 'see watch.log') : 'Mailbox checked. Mails updated' + (ms.syncedAt ? ' at ' + ms.syncedAt.slice(11, 16) : '') + '.');
+        if (S.view === 'mail') renderMail();
+      });
+    }, 15000);
+  }
+
   function mailBucket(m) { return !mailDone(m) ? 'todo' : (m.auto && m.auto.length ? 'auto' : 'done'); }
 
   // handled: marked so, or every proposal decided (or applied from the mail, or already true), or filed with nothing to do
@@ -977,7 +1066,7 @@
           ? 'Mails that prove a step (booking, sailing, arrival, a document) update the order by themselves; the rest wait for you to accept.' +
             (S.data.mailsSyncedAt ? ' Read from the ops mailbox at ' + esc(S.data.mailsSyncedAt.slice(11, 16)) + ' on ' + esc(E.fmtDate(S.data.mailsSyncedAt.slice(0, 10))) + '.' : '')
           : 'Accept what was found and the record it links to is updated. Nothing changes until you do.') +
-        (API.mode === 'sample' ? ' These mails are examples.' : '') + '</p></section>' +
+        (API.mode === 'sample' ? ' These mails are examples.' : '') + '</p>' + mailSyncHTML() + '</section>' +
       '<div class="maildesk">' +
         '<nav class="mail-cats" aria-label="Mail types">' +
           [['all', 'All mail']].concat(cats).map(function (c) {
@@ -1530,6 +1619,7 @@
       case 'confirm-arrival': busy(el, confirmArrival(id)); break;
       case 'mail-cat': S.mailCat = el.dataset.cat; S.mailSel = null; S.mailShow = null; S.mailStatus = ''; renderMailTop(); break;
       case 'mail-show': S.mailShow = el.dataset.show; S.mailSel = null; renderMailTop(); break;
+      case 'mail-sync': busy(el, requestMailSync()); break;
       case 'mail-clear': S.mailFrom = ''; S.mailWhen = ''; S.mailSearch = ''; S.mailStatus = ''; S.mailCat = 'all'; S.mailShow = null; S.mailSel = null; renderMailTop(); break;
       case 'reply-open': S.replyOpen = id; renderMail(); var rb = document.getElementById('reply-body'); if (rb) { rb.focus(); rb.setSelectionRange(rb.value.indexOf('\n\n') + 2, rb.value.indexOf('\n\n') + 2); } break;
       case 'reply-cancel': S.replyOpen = null; renderMail(); break;

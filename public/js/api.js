@@ -254,6 +254,11 @@
       if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.queueReply(r);
       return sheetWrite('queueReply', r);
     },
+    // "Check mail now": asks the mail computer (mail-pipeline/watch.py) to fetch and sync at once
+    requestMailSync: function () {
+      if (!WRITES) return Promise.reject(new Error('Checking the mailbox from here needs the live sheet (the Worker).'));
+      return sheetWrite('requestMailSync', {});
+    },
     // handled / accepted / rejected / linked: into the Desk mails tab, so every desk user sees it
     setMailState: async function (id, state) {
       if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.setMailState(id, state);

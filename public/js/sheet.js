@@ -203,6 +203,7 @@
       ['perCarton', 'piecesPerUnit', 'cbm', 'nw', 'gw', 'price'].forEach(function (k) { if (r[k] !== '' && r[k] != null && isFinite(Number(r[k]))) x[k] = Number(r[k]); });
       if (x.productId) { var p = data.products.filter(function (q) { return q.id === x.productId; })[0]; if (p) x.productName = p.name; }
     });
+    data.mailSync = feed.mailSync || null;   // "Check mail now": the request waiting for the mail computer, if any
     if (Array.isArray(feed.builds)) data.builds = feed.builds;
     if (Array.isArray(feed.replies)) data.replies = feed.replies;
 
@@ -241,7 +242,9 @@
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
     // signature of what the website uses (readAt changes on every read)
     feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || [],
-      feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || []]);
+      feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || [],
+      // not watchSeenMs: it changes every minute and would redraw the screen each time
+      feed.mailSync ? [feed.mailSync.pending, feed.mailSync.request] : null]);
     return feed;
   }
 
