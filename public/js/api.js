@@ -37,14 +37,41 @@
     return res.status === 204 ? null : res.json();
   }
 
+  // Only these fields are settings (Products and rules page). Saved copies of stock, sales or on-order numbers
+  // would go stale, so they are never stored or read back.
+  var SUPPLIER_KEYS = ['origin', 'leadMonths', 'targetMonths', 'email'];
+  var PRODUCT_KEYS = ['manualMonthly', 'roundTo', 'minQty', 'targetMonths', 'override', 'active'];
+  function pick(x, keys) {
+    var o = {};
+    keys.forEach(function (k) { if (x && Object.prototype.hasOwnProperty.call(x, k)) o[k] = x[k]; });
+    return o;
+  }
+
+  // Settings saved in this browser before 8 Dec 2026: China suppliers move to a 4.4-month target, and their
+  // products drop their own targets so the supplier's target applies (they were why a supplier change did nothing).
+  var SETTINGS_VERSION = 2;
+  function migrateStore(s, d) {
+    if (s.settingsVersion === SETTINGS_VERSION || !(s.suppliers || s.products)) return;
+    var china = {};
+    d.suppliers.forEach(function (x) { var o = (s.suppliers && s.suppliers[x.id] && s.suppliers[x.id].origin) || x.origin; if (o === 'China') china[x.id] = true; });
+    if (s.suppliers) Object.keys(s.suppliers).forEach(function (id) { if (china[id]) s.suppliers[id].targetMonths = 4.4; });
+    if (s.products) Object.keys(s.products).forEach(function (id) {
+      var p = s.products[id], base = d.products.filter(function (x) { return x.id === id; })[0];
+      if (p && china[(base && base.supplier) || p.supplier]) p.targetMonths = null;
+    });
+    s.settingsVersion = SETTINGS_VERSION;
+    writeStore(s);
+  }
+
   // ---- sample mode ----
   var mock = {
     load: function () {
       var d = clone(root.SAMPLE_DATA);
       var s = readStore();
+      migrateStore(s, d);
       if (s.rules) d.rules = s.rules;
-      if (s.suppliers) d.suppliers = d.suppliers.map(function (x) { return Object.assign(x, s.suppliers[x.id] || {}); });
-      if (s.products) d.products = d.products.map(function (x) { return Object.assign(x, s.products[x.id] || {}); });
+      if (s.suppliers) d.suppliers = d.suppliers.map(function (x) { return Object.assign(x, pick(s.suppliers[x.id], SUPPLIER_KEYS)); });
+      if (s.products) d.products = d.products.map(function (x) { return Object.assign(x, pick(s.products[x.id], PRODUCT_KEYS)); });
       if (s.newOrders) d.orders = d.orders.concat(s.newOrders);
       if (s.orders) d.orders = d.orders.map(function (x) { return Object.assign(x, s.orders[x.id] || {}); });
       if (s.orderLines) Object.keys(s.orderLines).forEach(function (oid) {
@@ -104,8 +131,9 @@
     saveSettings: function (payload) {
       var s = readStore();
       s.rules = payload.rules;
-      s.suppliers = {}; payload.suppliers.forEach(function (x) { s.suppliers[x.id] = x; });
-      s.products = {}; payload.products.forEach(function (x) { s.products[x.id] = x; });
+      s.suppliers = {}; payload.suppliers.forEach(function (x) { s.suppliers[x.id] = pick(x, SUPPLIER_KEYS); });
+      s.products = {}; payload.products.forEach(function (x) { s.products[x.id] = Object.assign({ supplier: x.supplier }, pick(x, PRODUCT_KEYS)); });
+      s.settingsVersion = SETTINGS_VERSION;
       writeStore(s); return wait({ ok: true });
     },
     upload: function (sourceId, file) {

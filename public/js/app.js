@@ -1696,7 +1696,7 @@
         return '<tr><td>' + esc(s.name) + (s.note ? '<span class="warn">' + esc(s.note) + '</span>' : '') + '</td>' +
           '<td><select data-sup="' + s.id + '" data-k="origin"><option' + (s.origin === 'China' ? ' selected' : '') + '>China</option><option' + (s.origin === 'India' ? ' selected' : '') + '>India</option></select></td>' +
           '<td><input type="number" min="0.5" step="0.5" data-sup="' + s.id + '" data-k="leadMonths" value="' + s.leadMonths + '"></td>' +
-          '<td><input type="number" min="0.5" step="0.1" data-sup="' + s.id + '" data-k="targetMonths" value="' + s.targetMonths + '"></td>' +
+          '<td><input type="number" min="0.5" step="0.1" data-sup="' + s.id + '" data-k="targetMonths" value="' + s.targetMonths + '">' + ownTargetsNote(s) + '</td>' +
           '<td><input type="email" data-sup="' + s.id + '" data-k="email" value="' + esc(s.email || '') + '" placeholder="name@supplier.com"></td></tr>';
       }).join('') + '</tbody></table></div></section>' +
 
@@ -1732,6 +1732,28 @@
         '<button type="button" class="btn primary" data-act="save-settings">Save changes</button></div>';
   }
 
+  // A product's own target wins over its supplier's, so say so next to the supplier's target
+  function ownTargetsNote(s) {
+    var own = S.data.products.filter(function (p) { return p.supplier === s.id && p.targetMonths; });
+    if (!own.length) return '';
+    return '<span class="sub own-targets" data-own="' + s.id + '">' + own.length + ' product' + (own.length > 1 ? 's use their' : ' uses its') +
+      ' own target (Products, below), so this one doesn\'t apply to ' + (own.length > 1 ? 'them' : 'it') + '. ' +
+      '<button type="button" class="btn quiet small" data-act="use-sup-target" data-sup="' + s.id + '">Use ' + s.targetMonths + ' for all</button></span>';
+  }
+
+  // empties the product targets of one supplier on screen; Save changes stores it
+  function useSupplierTarget(sid) {
+    var n = 0;
+    S.data.products.forEach(function (p) {
+      if (p.supplier !== sid) return;
+      var i = $main.querySelector('input[data-prod="' + p.id + '"][data-k="targetMonths"]');
+      if (i && i.value) { i.value = ''; i.classList.add('changed'); n++; }
+    });
+    var note = $main.querySelector('[data-own="' + sid + '"]');
+    if (note) note.textContent = n + ' product target' + (n === 1 ? '' : 's') + ' cleared. Press Save changes.';
+    toast('Cleared ' + n + ' product target' + (n === 1 ? '' : 's') + ' for ' + firstName(S.suppliersById[sid]) + '. Press Save changes.');
+  }
+
   function num(v) { if (v === '' || v == null) return null; var n = Number(v); return isFinite(n) ? n : null; }
 
   async function saveSettings() {
@@ -1761,6 +1783,11 @@
     if (bad) { S.settingsError = 'Every rule, lead time and target needs a number above 0.'; renderSettings(); return; }
     S.settingsError = '';
     recompute(); updateCounts();
+    // the "N products use their own target" notes follow what was just saved
+    $main.querySelectorAll('input[data-sup][data-k="targetMonths"]').forEach(function (i) {
+      var old = i.parentNode.querySelector('.own-targets'); if (old) old.remove();
+      i.insertAdjacentHTML('afterend', ownTargetsNote(S.suppliersById[i.dataset.sup]));
+    });
     try {
       await API.saveSettings({ rules: R, suppliers: S.data.suppliers, products: S.data.products });
       toast('Changes saved. The order list now uses them.');
@@ -1848,6 +1875,7 @@
       case 'mail-done': busy(el, markMailDone(id)); break;
       case 'link-mail': busy(el, linkMail(id)); break;
       case 'save-settings': saveSettings(); break;
+      case 'use-sup-target': useSupplierTarget(sid); break;
       case 'read-sheet': readSheet(true); break;
       case 'reset-sample':
         API.resetSample().then(function () { location.reload(); }); break;
