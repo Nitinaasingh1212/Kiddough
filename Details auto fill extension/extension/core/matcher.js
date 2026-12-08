@@ -610,6 +610,8 @@
         } else if (field.inputType === 'comment' && /^comments?$/i.test(cfLabelNorm)) {
           cfScore = 0.88;
         } else if (cfTokens.length >= 2) {
+          // "SWIFT Code" must not fill "Correspondent / Intermediary Swift Code": the other bank's question needs its own field
+          if (/\b(intermediary|correspondent)\b/.test(fieldLabelNorm) && !/\b(intermediary|correspondent)\b/.test(cfLabelNorm)) continue;
           const matchedCount = cfTokens.filter((t) => fieldTokens.has(t)).length;
           if (matchedCount === cfTokens.length) {
             const precision = matchedCount / Math.max(fieldTokens.size, cfTokens.length);
