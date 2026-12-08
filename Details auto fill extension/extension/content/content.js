@@ -29,7 +29,11 @@
   let previewHandle = null;
   let observerHandle = null;
 
+  // Set when this tab was opened from a "request letter" button: the profile chosen for it, used instead of the active one
+  let profileOverride = null;
+
   async function getFreshProfile() {
+    if (profileOverride) return profileOverride;
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       try {
         const bgRes = await new Promise((resolve) => {
@@ -187,6 +191,108 @@
     };
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // KidDough reorder desk: "1st request letter" / "2nd request letter" links carry data-smartfill-letter.
+  // Clicking one arms an autofill in the background; the bank form tab it opens takes it (below).
+  // ---------------------------------------------------------------------------------------------
+  function hasRuntime() {
+    return typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage;
+  }
+
+  function splitKeys(s) {
+    return String(s || '').split(',').map((k) => k.trim().toLowerCase()).filter(Boolean);
+  }
+
+  function armFromLink(event) {
+    const a = event.target && event.target.closest ? event.target.closest('a[data-smartfill-letter]') : null;
+    if (!a || !hasRuntime()) return;
+    const d = a.dataset;
+    try {
+      chrome.runtime.sendMessage({
+        type: 'ARM_AUTOFILL',
+        pending: {
+          letter: Number(d.smartfillLetter) === 2 ? 2 : 1,
+          url: a.href,
+          supplier: d.smartfillSupplier || '',
+          supplierName: d.smartfillSupplierName || '',
+          supplierKeys: splitKeys(d.smartfillSupplierKeys),
+          allSupplierKeys: splitKeys(d.smartfillAllSupplierKeys),
+          pi: d.smartfillPi || '',
+          profileName: d.smartfillProfile || '',
+          from: window.location.hostname
+        }
+      });
+    } catch (_err) {
+      // extension reloaded: the link still opens, just without the autofill
+    }
+  }
+  document.addEventListener('click', armFromLink, true);
+  document.addEventListener('auxclick', armFromLink, true);   // middle-click opens it in a new tab too
+
+  function notice(text, isProblem) {
+    const box = document.createElement('div');
+    box.setAttribute('role', 'status');
+    box.textContent = text;
+    box.style.cssText = 'position:fixed;z-index:2147483647;top:16px;left:50%;transform:translateX(-50%);max-width:560px;' +
+      'padding:10px 16px;border-radius:8px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.25);' +
+      (isProblem ? 'background:#7a2e0e;color:#fff;' : 'background:#1f2a44;color:#fff;');
+    (document.body || document.documentElement).appendChild(box);
+    setTimeout(() => box.remove(), isProblem ? 15000 : 8000);
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** On the bank form: if a request-letter button opened this tab, fill it with that letter's profile. */
+  async function runPendingAutofill() {
+    if (!hasRuntime() || !chrome.storage || !chrome.storage.local) return;
+    const armed = await new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(['smartfill_pending_autofill'], (r) => resolve(r && r.smartfill_pending_autofill));
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+    if (!armed) return;                     // the usual case: nothing armed, don't wake the background
+    const res = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'TAKE_PENDING_AUTOFILL', url: window.location.href }, (r) => {
+          resolve(chrome.runtime.lastError ? null : r);
+        });
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+    if (!res || !res.ok || !res.pending) return;
+    const p = res.pending;
+    const what = (p.letter === 2 ? '2nd' : '1st') + ' request letter' + (p.supplierName ? ' for ' + p.supplierName : '') + (p.pi ? ' (PI ' + p.pi + ')' : '');
+    if (!res.profile) {
+      notice('SmartFill: no profile found for the ' + what + '. Name one "Request letter ' + p.letter + '" (or "' +
+        (p.supplierName ? p.supplierName.split(' ')[0] + ' ' : '') + 'request letter ' + p.letter + '") in the SmartFill dashboard. ' +
+        'Profiles now: ' + ((res.names || []).join(', ') || 'none') + '.', true);
+      return;
+    }
+    profileOverride = res.profile.data;
+    // the form loads its questions after the page: wait (up to 30 s) until fields show up
+    let fields = 0;
+    for (let i = 0; i < 30; i++) {
+      const det = FieldDetector.detectForm(document, { url: window.location.href, includeHidden: true });
+      fields = (det.fields || []).filter((f) => f.supported).length;
+      if (fields > 0) break;
+      await sleep(1000);
+    }
+    if (!fields) {
+      notice('SmartFill: the form did not load its fields, so nothing was filled. Use the SmartFill button once the form shows.', true);
+      return;
+    }
+    await sleep(800);   // let the last questions render
+    ensureObserver();
+    const out = await oneClickAutofillSafe();
+    notice('SmartFill: ' + what + ' with profile "' + res.profile.name + '". Filled ' + (out.filledCount || 0) + ' field(s)' +
+      (out.confirmPendingCount ? '; ' + out.confirmPendingCount + ' banking field(s) wait for your approval in the preview.' : '.'));
+  }
+
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || !message.type) return false;
@@ -228,18 +334,19 @@
     });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      ensureObserver();
-      if (WooqerAdapter && WooqerAdapter.matches(document, window.location.href)) {
-        runScanAndMatch();
-      }
-    });
-  } else {
+  function start() {
     ensureObserver();
     if (WooqerAdapter && WooqerAdapter.matches(document, window.location.href)) {
       runScanAndMatch();
     }
+    // only top-level pages take a pending request-letter fill (the background also checks it's the form the button opened)
+    if (root === root.top) runPendingAutofill().catch(() => {});
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
   }
 
   SmartFill.ContentController = {

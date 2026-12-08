@@ -20,6 +20,9 @@ window.REORDER_CONFIG = {
   // HDFC "Import of Goods" form for the supplier payment request letters (1st: advance, 2nd: balance).
   // Shown as buttons on every China order in Open orders. For a supplier that needs a different form, add it
   // under paymentLinks, e.g. sarah: { first: 'https://…', second: 'https://…' }.
+  // With the SmartFill extension the form opens filled from the profile named "Request letter 1" / "Request letter 2"
+  // (one that also names the supplier, like "Sarah request letter 1", wins). To use other names:
+  //   sarah: { firstProfile: 'Sarah advance', secondProfile: 'Sarah balance' }
   paymentLink: 'https://hdfcbankvl.wooqer.com/tpub/oelpr.do?i=134805&action=0&gi=83216&og=189',
   paymentLinks: {},
   asOf: '2026-12-01'      // fixed date so results match the Simulation tests sheet; set to null to use today

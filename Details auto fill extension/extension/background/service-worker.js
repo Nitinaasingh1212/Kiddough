@@ -26,6 +26,73 @@ async function syncToHostingerIfAvailable() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// "1st request letter" / "2nd request letter" buttons on the KidDough reorder desk (Open orders).
+// The click arms one autofill; the HDFC form tab that opens next takes it and fills with the
+// matching profile ("Request letter 1", "Sarah request letter 2", …). An armed fill expires after 10 minutes.
+// ---------------------------------------------------------------------------------------------
+const PENDING_KEY = 'smartfill_pending_autofill';
+const PENDING_TTL_MS = 10 * 60 * 1000;
+
+function words(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function namesLetter(name, letter) {
+  const n = ' ' + words(name) + ' ';
+  if (!/(request|req|letter|rl)/.test(n)) return false;
+  const tokens = letter === 2 ? [' 2 ', ' 2nd ', ' second ', ' two ', ' ii ', 'rl2', 'letter2'] : [' 1 ', ' 1st ', ' first ', ' one ', ' i ', 'rl1', 'letter1'];
+  const squeezed = n.replace(/\s+/g, ' ');
+  return tokens.some((t) => squeezed.includes(t)) || squeezed.replace(/ /g, '').includes('letter' + letter);
+}
+
+function mentions(name, keys) {
+  const n = ' ' + words(name) + ' ';
+  return (keys || []).some((k) => k && n.includes(' ' + k + ' '));
+}
+
+/** The profile for this letter and supplier: an exact name if the website gave one, then one naming the letter and the
+ *  supplier, then one naming the letter and no other supplier. */
+function pickProfile(profiles, pending) {
+  if (pending.profileName) {
+    const want = words(pending.profileName);
+    const exact = profiles.find((p) => words(p.name) === want);
+    if (exact) return exact;
+  }
+  const letter = Number(pending.letter) === 2 ? 2 : 1;
+  const forLetter = profiles.filter((p) => namesLetter(p.name, letter));
+  const own = pending.supplierKeys || [];
+  const others = (pending.allSupplierKeys || []).filter((k) => own.indexOf(k) < 0);
+  return forLetter.find((p) => mentions(p.name, own)) || forLetter.find((p) => !mentions(p.name, others)) || null;
+}
+
+async function takePending(senderUrl) {
+  const got = await chrome.storage.local.get([PENDING_KEY]);
+  const pending = got[PENDING_KEY];
+  if (!pending) return null;
+  const where = (u) => { try { const x = new URL(u || ''); return { host: x.hostname, path: x.pathname }; } catch (_e) { return null; } };
+  const here = where(senderUrl), wanted = where(pending.url);
+  if (Date.now() - Number(pending.at || 0) > PENDING_TTL_MS) {
+    await chrome.storage.local.remove(PENDING_KEY);
+    return null;
+  }
+  // not the form the button opened (another site, or the bank's login page first): leave it armed
+  if (!here || (wanted && (here.host !== wanted.host || here.path !== wanted.path))) return null;
+  await chrome.storage.local.remove(PENDING_KEY);
+  return pending;
+}
+
+async function profileForPending(pending) {
+  const Storage = self.SmartFill && self.SmartFill.Storage;
+  await syncFromHostingerIfAvailable();                          // the latest profiles from the database
+  const state = await Storage.getProfilesState();
+  const profile = pickProfile(state.profiles || [], pending);
+  if (!profile) return { profile: null, names: (state.profiles || []).map((p) => p.name) };
+  const data = Object.assign({}, profile.data);
+  if (pending.pi && !String(data.invoiceNumber || '').trim()) data.invoiceNumber = pending.pi;   // the order's PI number
+  return { profile: { id: profile.id, name: profile.name, data } };
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   syncFromHostingerIfAvailable();
 });
@@ -51,6 +118,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .then(async (res) => {
         const sync = await syncToHostingerIfAvailable();
         sendResponse({ ok: true, profile: res.profile, strippedKeys: res.strippedKeys, dbSynced: sync.ok });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === 'ARM_AUTOFILL') {
+    const p = message.pending || {};
+    chrome.storage.local.set({ [PENDING_KEY]: Object.assign({}, p, { at: Date.now() }) })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === 'TAKE_PENDING_AUTOFILL') {
+    takePending(_sender && _sender.tab ? _sender.tab.url : message.url)
+      .then(async (pending) => {
+        if (!pending) return sendResponse({ ok: true, pending: null });
+        const found = await profileForPending(pending);
+        sendResponse(Object.assign({ ok: true, pending }, found));
       })
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;

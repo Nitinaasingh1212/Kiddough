@@ -632,8 +632,19 @@
     var advance = stages.indexOf('Advance paid'), balance = stages.indexOf('Balance paid');
     if (balance >= 0 && o.stage >= balance) return '';
     var due = advance >= 0 && o.stage < advance ? 'first' : 'second';
+    // For the SmartFill extension: which letter, supplier and PI, so the bank form opens filled with the right profile
+    function keys(s) { return [s.id].concat(String(s.name).toLowerCase().split(/[^a-z0-9]+/)).filter(function (k, i, a) { return k && k.length > 1 && a.indexOf(k) === i; }); }
+    var allKeys = [];
+    S.data.suppliers.forEach(function (s) { keys(s).forEach(function (k) { if (allKeys.indexOf(k) < 0) allKeys.push(k); }); });
+    function smartfill(which) {
+      return ' data-smartfill-letter="' + (which === 'first' ? 1 : 2) + '" data-smartfill-supplier="' + esc(sup.id) + '"' +
+        ' data-smartfill-supplier-name="' + esc(sup.name) + '" data-smartfill-supplier-keys="' + esc(keys(sup).join(',')) + '"' +
+        ' data-smartfill-all-supplier-keys="' + esc(allKeys.join(',')) + '"' +
+        (hasNumber(o.ref) ? ' data-smartfill-pi="' + esc(o.ref) + '"' : '') +
+        (own[which + 'Profile'] ? ' data-smartfill-profile="' + esc(own[which + 'Profile']) + '"' : '');
+    }
     function link(url, which, text, title) {
-      return url ? '<a class="btn small pay-link' + (due === which ? ' primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" title="' +
+      return url ? '<a class="btn small pay-link' + (due === which ? ' primary' : '') + '"' + smartfill(which) + ' href="' + esc(url) + '" target="_blank" rel="noopener" title="' +
         esc(title + ' for ' + sup.name + (hasNumber(o.ref) ? ', PI ' + o.ref : '') + '. Opens the HDFC form in a new tab.') + '">' + text + ' ↗</a>' : '';
     }
     return link(first, 'first', '1st request letter', 'Pay the advance') + link(second, 'second', '2nd request letter', 'Pay the balance');
