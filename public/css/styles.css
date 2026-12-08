@@ -263,6 +263,8 @@ dialog::backdrop { background: rgba(29, 36, 51, .45); }
 .mail-sync .btn { flex: none; }
 .mail-sync.warn span { color: var(--amber-ink); }
 .order-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+a.btn.pay-link { text-decoration: none; color: var(--ink); }
+a.btn.pay-link.primary { color: #fff; }
 .order-form.arrival { display: block; border-top: 1px solid var(--line); padding-top: 12px; }
 .order-form.arrival > * + * { margin-top: 10px; }
 .arrival-table { border-collapse: collapse; width: 100%; max-width: 720px; font-size: 14px; }

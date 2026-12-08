@@ -621,6 +621,24 @@
       }).join('');
   }
 
+  // The bank's payment form for the 1st request letter (advance) and 2nd request letter (balance), China orders only.
+  // Both show until the balance is paid; the one due now (by the order's stage) is the dark button.
+  function payLinksHTML(o, sup, stages) {
+    if (sup.origin !== 'China') return '';
+    var cfg = window.REORDER_CONFIG || {};
+    var own = (cfg.paymentLinks || {})[sup.id] || {};
+    var first = own.first || cfg.paymentLink, second = own.second || cfg.paymentLink;
+    if (!first && !second) return '';
+    var advance = stages.indexOf('Advance paid'), balance = stages.indexOf('Balance paid');
+    if (balance >= 0 && o.stage >= balance) return '';
+    var due = advance >= 0 && o.stage < advance ? 'first' : 'second';
+    function link(url, which, text, title) {
+      return url ? '<a class="btn small pay-link' + (due === which ? ' primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" title="' +
+        esc(title + ' for ' + sup.name + (hasNumber(o.ref) ? ', PI ' + o.ref : '') + '. Opens the HDFC form in a new tab.') + '">' + text + ' ↗</a>' : '';
+    }
+    return link(first, 'first', '1st request letter', 'Pay the advance') + link(second, 'second', '2nd request letter', 'Pay the balance');
+  }
+
   function orderHTML(o, sup, lines) {
     var stages = S.data.stages[sup.origin] || S.data.stages.China;
     var days = daysBetween(S.data.asOf, o.eta);
@@ -665,6 +683,7 @@
         : S.piUpload && S.piUpload.orderId === o.id ? piUploadHTML(o, lines)
         : '<div class="order-actions"><button type="button" class="btn small" data-act="edit-order" data-id="' + o.id + '">Update status</button>' +
           '<button type="button" class="btn small" data-act="pi-open" data-id="' + o.id + '">Update PI / PL</button>' +
+          payLinksHTML(o, sup, stages) +
           (API.writes && lines.some(function (l) { return !l.desk; })
             ? '<button type="button" class="btn small" data-act="arrive-order" data-id="' + o.id + '">Mark arrived in Lucknow</button>' : '') +
           (o.inSheet && o.inSheet.by ? '<span class="note-line">Last saved to the sheet by ' + esc(o.inSheet.by) + (o.inSheet.on ? ', ' + esc(o.inSheet.on) : '') + '</span>' : '') +

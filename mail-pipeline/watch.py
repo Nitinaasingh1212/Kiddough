@@ -95,6 +95,10 @@ def main():
         last_fetch, handled = 0, None
         while True:
             LOCK.touch()
+            if not cfg:                        # .env added or filled in while running: pick it up without a restart
+                cfg = sheet()
+                if cfg:
+                    log("found SHEET_URL / SHEET_TOKEN in .env: 'Check mail now' on the website now reaches this computer")
             req = asked(cfg) if cfg else None
             if req and req.get("id") == handled:
                 req = None                     # done already; waiting for the sheet to see the sync

@@ -17,5 +17,10 @@ window.REORDER_CONFIG = {
   sheetUrl: '',           // only used when apiBase is ''
   sheetToken: '',         // only used when apiBase is ''
   refreshSeconds: 120,    // how often to read the sheet again
+  // HDFC "Import of Goods" form for the supplier payment request letters (1st: advance, 2nd: balance).
+  // Shown as buttons on every China order in Open orders. For a supplier that needs a different form, add it
+  // under paymentLinks, e.g. sarah: { first: 'https://…', second: 'https://…' }.
+  paymentLink: 'https://hdfcbankvl.wooqer.com/tpub/oelpr.do?i=134805&action=0&gi=83216&og=189',
+  paymentLinks: {},
   asOf: '2026-12-01'      // fixed date so results match the Simulation tests sheet; set to null to use today
 };
