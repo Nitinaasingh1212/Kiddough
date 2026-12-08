@@ -207,6 +207,12 @@
     const a = event.target && event.target.closest ? event.target.closest('a[data-smartfill-letter]') : null;
     if (!a || !hasRuntime()) return;
     const d = a.dataset;
+    let order = null;
+    try {
+      order = d.smartfillOrder ? JSON.parse(d.smartfillOrder) : null;   // amounts, PI number, goods from the reorder desk
+    } catch (_err) {
+      order = null;
+    }
     try {
       chrome.runtime.sendMessage({
         type: 'ARM_AUTOFILL',
@@ -219,6 +225,7 @@
           allSupplierKeys: splitKeys(d.smartfillAllSupplierKeys),
           pi: d.smartfillPi || '',
           profileName: d.smartfillProfile || '',
+          order,
           from: window.location.hostname
         }
       });
@@ -289,8 +296,12 @@
     await sleep(800);   // let the last questions render
     ensureObserver();
     const out = await oneClickAutofillSafe();
-    notice('SmartFill: ' + what + ' with profile "' + res.profile.name + '". Filled ' + (out.filledCount || 0) + ' field(s)' +
-      (out.confirmPendingCount ? '; ' + out.confirmPendingCount + ' banking field(s) wait for your approval in the preview.' : '.'));
+    const o = p.order || {};
+    const byHand = [o.piDate ? 'Invoice Date ' + o.piDate : '', o.despatch ? 'Expected Date of Despatch ' + o.despatch : ''].filter(Boolean);
+    notice('SmartFill: ' + what + ' with profile "' + res.profile.name + '"' +
+      (res.fallback ? ' (no "Request letter ' + p.letter + '" profile, so the active one)' : '') + (o.remit ? ', USD ' + o.remit : '') + '. Filled ' + (out.filledCount || 0) + ' field(s)' +
+      (out.confirmPendingCount ? '; ' + out.confirmPendingCount + ' field(s) wait for your approval in the preview' : '') +
+      (byHand.length ? '. Pick by hand: ' + byHand.join(', ') : '') + '.');
   }
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {

@@ -86,11 +86,40 @@ async function profileForPending(pending) {
   const Storage = self.SmartFill && self.SmartFill.Storage;
   await syncFromHostingerIfAvailable();                          // the latest profiles from the database
   const state = await Storage.getProfilesState();
-  const profile = pickProfile(state.profiles || [], pending);
-  if (!profile) return { profile: null, names: (state.profiles || []).map((p) => p.name) };
+  let profile = pickProfile(state.profiles || [], pending);
+  let fallback = false;
+  if (!profile) {                     // no "Request letter 1/2" profile: the active profile, with the order's numbers on top
+    profile = (state.profiles || []).find((p) => p.id === state.activeProfileId) || (state.profiles || [])[0];
+    fallback = true;
+  }
+  if (!profile) return { profile: null, names: [] };
   const data = Object.assign({}, profile.data);
   if (pending.pi && !String(data.invoiceNumber || '').trim()) data.invoiceNumber = pending.pi;   // the order's PI number
-  return { profile: { id: profile.id, name: profile.name, data } };
+  data.customFields = withOrderFields(data.customFields, pending);
+  return { profile: { id: profile.id, name: profile.name, data }, fallback };
+}
+
+/** The order's own numbers from the reorder desk, as custom fields named exactly like the HDFC form's questions
+ *  (an exact label wins over the saved profile). The profile in the database is not changed. Dates are left out:
+ *  the form's date boxes only take its own date picker. */
+function withOrderFields(customFields, pending) {
+  const o = pending.order || {};
+  const pi = o.pi || pending.pi || '';
+  const letter = Number(o.letter || pending.letter) === 2 ? 2 : 1;
+  const add = [
+    ['Total Amount to be remitted ( In Figures )', o.remit],
+    ['Total Amount to be remitted (In words)', o.remitWords],
+    ['Amount of Remittance', o.remit],
+    ['Amount', o.piAmount],
+    ['Invoice Number (Commercial/Performa pls attach)', pi],
+    ['Special Ref to be mentioned in SWIFT', pi ? 'PI NO. ' + pi : ''],
+    ['Part Payment done earlier', pending.order ? (letter === 2 ? 'Yes' : 'No') : ''],
+    ['Goods Description', o.goods]
+  ].filter((x) => x[1] != null && String(x[1]).trim() !== '');
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const replaced = new Set(add.map((x) => norm(x[0])));
+  const kept = (Array.isArray(customFields) ? customFields : []).filter((cf) => !(cf && replaced.has(norm(cf.label))));
+  return kept.concat(add.map((x, i) => ({ id: 'order_' + i, label: x[0], value: String(x[1]) })));
 }
 
 chrome.runtime.onInstalled.addListener(() => {

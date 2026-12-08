@@ -487,7 +487,10 @@
   }
 
   function isLegalOrDecisionField(field) {
-    const text = DomUtils.normalizeForMatch(`${field.label} ${field.sectionName} ${field.description}`);
+    // A choice (radio / checkbox) is judged with its help text too. A plain text box only by its own label and section:
+    // HDFC's "Invoice Number" help text mentions "a declaration to be provided" for old invoices, which made it a false hit.
+    const isChoice = field.type === FIELD_TYPES.RADIO || field.type === FIELD_TYPES.CHECKBOX;
+    const text = DomUtils.normalizeForMatch(`${field.label} ${field.sectionName} ${isChoice ? field.description : ''}`);
     return /\b(declaration|undertaking|privacy\s*policy|i\s*hereby\s*declare|we\s*hereby\s*declare|consent|agree)\b/.test(text);
   }
 

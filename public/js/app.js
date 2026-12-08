@@ -644,10 +644,122 @@
         (own[which + 'Profile'] ? ' data-smartfill-profile="' + esc(own[which + 'Profile']) + '"' : '');
     }
     function link(url, which, text, title) {
-      return url ? '<a class="btn small pay-link' + (due === which ? ' primary' : '') + '"' + smartfill(which) + ' href="' + esc(url) + '" target="_blank" rel="noopener" title="' +
-        esc(title + ' for ' + sup.name + (hasNumber(o.ref) ? ', PI ' + o.ref : '') + '. Opens the HDFC form in a new tab.') + '">' + text + ' ↗</a>' : '';
+      return url ? '<button type="button" class="btn small pay-link' + (due === which ? ' primary' : '') + '" data-act="pay-open" data-id="' + esc(o.id) + '"' +
+        ' data-letter="' + (which === 'first' ? 1 : 2) + '" title="' + esc(title + ' for ' + sup.name + (hasNumber(o.ref) ? ', PI ' + o.ref : '') +
+        '. Check the amount, then open the HDFC form.') + '">' + text + ' ↗</button>' : '';
     }
+    S.payLinks = S.payLinks || {};
+    S.payLinks[o.id] = { first: first, second: second, attrs: { first: smartfill('first'), second: smartfill('second') } };
     return link(first, 'first', '1st request letter', 'Pay the advance') + link(second, 'second', '2nd request letter', 'Pay the balance');
+  }
+
+  // ---------- Request letter dialog: the order's numbers for the bank form ----------
+  // PI amount = the order's quantities × the supplier's PI prices (catalogue), like Build order. 30% advance.
+  function piAmountFor(o) {
+    var cat = (S.data.catalogue || {})[o.supplier];
+    var rowBy = {};
+    if (cat) cat.rows.forEach(function (x) { if (x.productId) rowBy[x.productId] = x; });
+    var amount = 0, priced = 0, total = 0;
+    S.data.products.forEach(function (p) {
+      (p.onOrder || []).forEach(function (l) {
+        if (l.order !== o.id || !(l.qty > 0)) return;
+        total++;
+        var x = rowBy[p.id];
+        if (x && x.price > 0) { amount += l.qty * (x.piecesPerUnit || 1) * x.price; priced++; }
+      });
+    });
+    return { amount: Math.round(amount * 100) / 100, priced: priced, lines: total };
+  }
+
+  function usdWords(v) {
+    var ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen',
+      'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+    var tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+    function upTo999(n) {
+      var out = [];
+      if (n >= 100) { out.push(ones[Math.floor(n / 100)] + ' Hundred'); n %= 100; }
+      if (n >= 20) { out.push(tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '')); } else if (n) { out.push(ones[n]); }
+      return out.join(' ');
+    }
+    function whole(n) {
+      if (!n) return 'Zero';
+      var parts = [], units = [[1e9, 'Billion'], [1e6, 'Million'], [1e3, 'Thousand']];
+      units.forEach(function (u) { if (n >= u[0]) { parts.push(upTo999(Math.floor(n / u[0])) + ' ' + u[1]); n %= u[0]; } });
+      if (n) parts.push(upTo999(n));
+      return parts.join(' ');
+    }
+    var cents = Math.round((Number(v) || 0) * 100), d = Math.floor(cents / 100), c = cents % 100;
+    return 'US Dollars ' + whole(d) + (c ? ' and Cents ' + whole(c) : '') + ' Only';
+  }
+
+  function money(v) { return (Math.round((Number(v) || 0) * 100) / 100).toFixed(2); }
+
+  function openPay(orderId, letter) {
+    var o = S.data.orders.find(function (x) { return x.id === orderId; });
+    var sup = o && S.data.suppliers.find(function (s) { return s.id === o.supplier; });
+    var links = S.payLinks && S.payLinks[orderId];
+    if (!o || !sup || !links) return;
+    var which = letter === 2 ? 'second' : 'first';
+    var pa = piAmountFor(o);
+    var pct = (((window.REORDER_CONFIG || {}).paymentLinks || {})[sup.id] || {}).advancePercent || 30;
+    var remit = letter === 2 ? pa.amount * (1 - pct / 100) : pa.amount * pct / 100;
+    var note = pa.lines ? (pa.priced === pa.lines ? 'From this order\'s ' + pa.lines + ' lines × ' + esc(firstName(sup)) + '\'s PI prices.'
+        : 'Only ' + pa.priced + ' of ' + pa.lines + ' lines have a PI price, so check this against the PI.')
+      : 'This order has no product quantities here: type the PI amount.';
+    $dialog.innerHTML =
+      '<div class="dlg-head"><div><h2 id="draft-title">' + (letter === 2 ? '2nd' : '1st') + ' request letter: ' + esc(sup.name) + ', ' + esc(orderLabel(o)) + '</h2>' +
+        '<p>' + (letter === 2 ? 'Balance payment.' : 'Advance payment.') + ' Check the numbers, then open the HDFC form: SmartFill fills these into it (and your saved profile fills the rest).</p></div>' +
+        '<button type="button" class="btn quiet" data-act="close-draft" aria-label="Close">Close</button></div>' +
+      '<div class="dlg-body pay-form" data-order="' + esc(o.id) + '" data-letter="' + letter + '">' +
+        '<label class="field">PI number (Invoice Number)<input type="text" id="pay-pi" value="' + esc(hasNumber(o.ref) ? o.ref : '') + '"></label>' +
+        '<label class="field">PI amount, USD (Amount)<input type="number" step="0.01" min="0" id="pay-pi-amount" value="' + (pa.amount ? money(pa.amount) : '') + '"></label>' +
+        '<p class="note-line">' + note + '</p>' +
+        '<label class="field">Advance %<input type="number" step="1" min="0" max="100" id="pay-pct" value="' + pct + '"></label>' +
+        '<label class="field">' + (letter === 2 ? 'Balance to remit' : 'Advance to remit') + ', USD (Total Amount to be remitted / Amount of Remittance)' +
+          '<input type="number" step="0.01" min="0" id="pay-remit" value="' + (remit ? money(remit) : '') + '"></label>' +
+        '<p class="note-line" id="pay-words">' + (remit ? esc(usdWords(remit)) : '') + '</p>' +
+        '<label class="field">Goods Description<input type="text" id="pay-goods" value="' + esc(sup.makes || '') + '"></label>' +
+        '<label class="field">PI date (pick it on the form by hand)<input type="date" id="pay-pi-date" value="' + esc(o.piDate || '') + '"></label>' +
+        '<label class="field">Expected date of despatch (pick it on the form by hand)<input type="date" id="pay-despatch" value="' + esc(o.completion || '') + '"></label>' +
+        '<p class="error" id="pay-error" role="alert"></p>' +
+      '</div>' +
+      '<div class="dlg-foot"><button type="button" class="btn" data-act="pay-copy">Copy details</button>' +
+        '<a class="btn primary pay-go"' + links.attrs[which] + ' href="' + esc(links[which]) + '" target="_blank" rel="noopener" data-act="pay-go">Open HDFC form ↗</a></div>';
+    $dialog.showModal();
+    payUpdate('init');
+  }
+
+  // keeps the remit amount, the words and the link's data for SmartFill in step with what is typed
+  function payUpdate(changed) {
+    var box = $dialog.querySelector('.pay-form');
+    if (!box) return;
+    var letter = Number(box.dataset.letter);
+    var v = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    var piAmt = parseFloat(v('pay-pi-amount')) || 0, pct = parseFloat(v('pay-pct'));
+    if (changed === 'pay-pi-amount' || changed === 'pay-pct') {
+      var r = letter === 2 ? piAmt * (1 - (pct || 0) / 100) : piAmt * (pct || 0) / 100;
+      document.getElementById('pay-remit').value = r ? money(r) : '';
+    }
+    var remit = parseFloat(v('pay-remit')) || 0;
+    document.getElementById('pay-words').textContent = remit ? usdWords(remit) : '';
+    var order = {
+      letter: letter, pi: v('pay-pi'), piAmount: piAmt ? money(piAmt) : '', remit: remit ? money(remit) : '',
+      remitWords: remit ? usdWords(remit) : '', goods: v('pay-goods'), piDate: v('pay-pi-date'), despatch: v('pay-despatch')
+    };
+    var go = $dialog.querySelector('.pay-go');
+    go.setAttribute('data-smartfill-order', JSON.stringify(order));
+    if (order.pi) go.setAttribute('data-smartfill-pi', order.pi);
+    document.getElementById('pay-error').textContent = remit ? '' : 'Enter the amount to remit.';
+    return order;
+  }
+
+  $dialog.addEventListener('input', function (ev) { if (ev.target.closest('.pay-form')) payUpdate(ev.target.id); });
+
+  function payText() {
+    var o = payUpdate('copy');
+    return ['Invoice Number: ' + o.pi, 'Invoice Date: ' + o.piDate, 'Amount (PI): ' + o.piAmount, 'Total Amount to be remitted: ' + o.remit,
+      'In words: ' + o.remitWords, 'Amount of Remittance: ' + o.remit, 'Part Payment done earlier: ' + (o.letter === 2 ? 'Yes' : 'No'),
+      'Goods Description: ' + o.goods, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: PI NO. ' + o.pi].join('\n');
   }
 
   function orderHTML(o, sup, lines) {
@@ -1641,6 +1753,15 @@
           .then(function () { toast('Copied'); }, function () { toast('Copy is blocked here. Select the text and copy it.'); });
         break;
       case 'save-draft': saveDraft(sid); break;
+      case 'pay-open': openPay(id, Number(el.dataset.letter) === 2 ? 2 : 1); break;
+      case 'pay-copy':
+        (navigator.clipboard ? navigator.clipboard.writeText(payText()) : Promise.reject(new Error('blocked')))
+          .then(function () { toast('Copied'); }, function () { toast('Copy is blocked here. Select the text and copy it.'); });
+        break;
+      case 'pay-go':   // the link opens the bank form itself (and SmartFill reads its data first); just close the dialog
+        payUpdate('go');
+        setTimeout(function () { $dialog.close(); }, 300);
+        break;
       case 'edit-order': S.editingOrder = id; renderOrders(); break;
       case 'cancel-order': S.editingOrder = null; renderOrders(); break;
       case 'save-order': busy(el, saveOrder(id)); break;
