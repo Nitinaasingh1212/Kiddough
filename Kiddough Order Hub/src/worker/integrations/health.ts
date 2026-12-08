@@ -138,7 +138,7 @@ async function checkFlipkart(cred: Cred, settings: Record<string, unknown>): Pro
     headers: { authorization: `Basic ${btoa(`${appId}:${secret}`)}`, accept: 'application/json' },
     signal: AbortSignal.timeout(TIMEOUT),
   });
-  if (!res.ok) return bad(`Flipkart token request failed: ${await errText(res)}`);
+  if (!res.ok) return bad(flipkartTokenError(await errText(res)));
   const body = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!body.access_token) return bad('Flipkart returned no access token');
   return ok(`Connected to Flipkart${settings.sandbox ? ' SANDBOX' : ''} (token valid ${Math.round((body.expires_in ?? 0) / 86400)} days)`);
@@ -181,4 +181,12 @@ async function checkShopify(env: Env, cred: Cred, settings: Record<string, unkno
   if (!body.data?.shop) return bad(`Shopify API error: ${JSON.stringify(body.errors ?? body).slice(0, 300)}`);
   if (!cred('CLIENT_SECRET')) return ok(`Connected to "${body.data.shop.name}" (${via}, API ${version}). Add the API secret key so webhooks can be verified.`);
   return ok(`Connected to "${body.data.shop.name}" (${via}, API ${version})`);
+}
+
+/** Plain-language message for a failed Flipkart token request (the raw JSON is kept at the end for support). */
+export function flipkartTokenError(text: string): string {
+  if (/not in approved state/i.test(text))
+    return 'Flipkart has not approved the API app yet (Self Access Application is pending). Nothing to fix in the hub: raise a ticket in Flipkart Seller Hub to get the app approved; orders start syncing on their own after that. To stop this alert meanwhile, turn the Flipkart account off on the Integrations page.';
+  if (/invalid_client|bad credentials|unauthorized/i.test(text)) return `Flipkart rejected the Application ID / secret. Check them on the Integrations page. (${text.slice(0, 200)})`;
+  return `Flipkart token request failed: ${text}`;
 }

@@ -45,7 +45,7 @@ describe('Amazon searchOrders calls', () => {
     expect(u1.pathname).toBe('/orders/2026-01-01/orders');
     expect(u1.searchParams.get('marketplaceIds')).toBe('A21TJRUUN4KGV');
     expect(u1.searchParams.get('lastUpdatedAfter')).toBe('2026-11-27T00:00:00.000Z');
-    expect(u1.searchParams.get('includedData')).toBe('FULFILLMENT,PROCEEDS,PAYMENT');
+    expect(u1.searchParams.get('includedData')).toBe('FULFILLMENT,PROCEEDS,PAYMENT,PACKAGES');
     expect(u1.searchParams.get('maxResultsPerPage')).toBe('100');
     expect(u1.searchParams.has('createdAfter')).toBe(false);
     expect(Date.parse(u1.searchParams.get('lastUpdatedBefore')!)).toBeLessThan(Date.now() - 2 * 60_000);

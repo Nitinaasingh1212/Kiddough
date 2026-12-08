@@ -13,7 +13,7 @@
 import type { Env } from '../env';
 import { parseJson } from '../lib/util';
 import { combineItemStatuses, mapFlipkartShipmentStatus, mapFlipkartStatus } from '../orders/status';
-import { flipkartBase, type AccountRow } from './health';
+import { flipkartBase, type AccountRow, flipkartTokenError } from './health';
 import { cachedToken, ChannelApiError, credKey, dropToken, errText, fetchRetry, toIso, toPaise } from './http';
 import { getCredentials } from './secrets';
 import type { NormalizedOrder, NormalizedOrderItem, NormalizedShipment } from './types';
@@ -154,7 +154,7 @@ async function accessToken(env: Env, account: AccountRow, settings: Record<strin
       { headers: { authorization: `Basic ${btoa(`${appId}:${secret}`)}`, accept: 'application/json' } },
       { label: 'Flipkart token', retries: 2 },
     );
-    if (!res.ok) throw new ChannelApiError(`Flipkart token request failed: ${await errText(res)}`, res.status, false);
+    if (!res.ok) throw new ChannelApiError(flipkartTokenError(await errText(res)), res.status, false);
     const b = (await res.json()) as { access_token?: string; expires_in?: number };
     if (!b.access_token) throw new ChannelApiError('Flipkart returned no access token', 0, false);
     return { token: b.access_token, expiresInSec: b.expires_in ?? 3600 };
@@ -242,3 +242,4 @@ export async function fetchFlipkartShipments(env: Env, account: AccountRow, know
     calls,
   };
 }
+

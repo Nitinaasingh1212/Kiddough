@@ -15,6 +15,9 @@ import { createNodeApp } from '../src/node/app';
 import { normalizeAmazonOrder } from '../src/worker/integrations/amazon';
 import { normalizeFlipkartShipments } from '../src/worker/integrations/flipkart';
 import { upsertOrders } from '../src/worker/orders/upsert';
+import { normalizeAmazonListing } from '../src/worker/integrations/amazon-listings';
+import { storeListings } from '../src/worker/listings/sync';
+import { normalizeReturnReport, storeReturns } from '../src/worker/returns/sync';
 import { demoAmazonOrders, demoFlipkartShipments } from './fixtures/demo-orders';
 import { MIGRATIONS } from '../src/node/migrations';
 import { mysqlConfigFrom } from '../src/node/mysql';
@@ -254,11 +257,95 @@ async function tour(hub: Hub): Promise<Step[]> {
   if (first) {
     await admin('map sku', '/api/orders/map-sku', { body: { mappings: [{ accountId: first.channel_account_id ?? first.account_id, channelSku: first.channel_sku, masterSku: 'T-W-LOOSE' }] } });
   }
+  const second = unmapped.find((u) => u.channel_sku !== first?.channel_sku);
+  if (second) {
+    // Bulk mapping import: existing order lines pick up the master SKU too (ordersMapped > 0, same on SQLite and MySQL).
+    const r = await admin('bulk mapping import', '/api/import/commit', { body: { target: 'channel_listings', source: 'tour-bulk', mapping: { channel_account: `=${second.channel_account_id ?? second.account_id}`, channel_sku: 'Ch', master_sku: 'M' }, rows: [{ Ch: second.channel_sku, M: 'T-G-LOOSE' }] } });
+    expect(r.ordersMapped).toBeGreaterThan(0);
+  }
   await admin('coverage after mapping', '/api/orders/coverage');
   await admin('orders after mapping', '/api/orders?tab=all&limit=100');
 
+  // Listings (migration 0004): a snapshot as the listing sync stores it, twice (update + a listing that disappears).
+  const L = (sku: string, extra: Record<string, unknown> = {}) =>
+    normalizeAmazonListing({
+      sku,
+      summaries: [{ marketplaceId: 'A21TJRUUN4KGV', asin: `B0${sku.length}TEST`, productType: 'BABY_PRODUCT', status: ['BUYABLE', 'DISCOVERABLE'], itemName: `Item ${sku}`, lastUpdatedDate: '2026-12-01T10:00:00Z' }],
+      offers: [{ marketplaceId: 'A21TJRUUN4KGV', offerType: 'B2C', price: { currencyCode: 'INR', amount: '499.50' } }],
+      fulfillmentAvailability: [{ fulfillmentChannelCode: 'DEFAULT', quantity: 7 }],
+      ...extra,
+    });
+  const bad = { issues: [{ code: '90220', message: "Missing 'brand'", severity: 'ERROR', categories: ['MISSING_ATTRIBUTE'], attributeNames: ['brand'], enforcements: { actions: [{ action: 'LISTING_SUPPRESSED' }] } }] };
+  for (const [round, list] of [[1, [L('T-W-LOOSE'), L('t w loose', bad), L('AMZ-GONE')]], [2, [L('T-W-LOOSE'), L('t w loose', bad)]]] as const) {
+    const r = await storeListings(hub.db, amz.id, [...list], true, `2026-12-0${round}T00:00:00.000Z`);
+    steps.push({ step: `store listings round ${round}`, status: 200, data: r });
+  }
+  await admin('listings', '/api/listings');
+  await admin('listings suppressed', '/api/listings?filter=suppressed');
+  await admin('listings unmapped', '/api/listings?filter=unmapped&q=loose');
+  await admin('listing issues', `/api/listings/issues?accountId=${amz.id}&sku=${encodeURIComponent('t w loose')}`);
+  await admin('listing sync flipkart (not yet)', '/api/listings/sync', { body: { accountId: fk.id } });
+
+  // Returns (A3): a report as the returns sync stores it, twice (second run updates, never duplicates).
+  const amzOrd = ((await admin('amazon orders for returns', '/api/orders?tab=all&limit=100')).orders ?? []).find((o: { platform: string }) => o.platform === 'amazon');
+  const retTsv = [
+    ['Order ID', 'Return request date', 'Return request status', 'Amazon RMA ID', 'Merchant SKU', 'Return quantity', 'Return reason', 'Tracking ID'].join('\t'),
+    [amzOrd?.channel_order_id ?? '408-0000000-0000000', '2026-12-01', 'Approved', 'RMA-T1', 'T-W-LOOSE', '1', 'DEFECTIVE', 'TRK1'].join('\t'),
+    ['408-9999999-0000000', '2026-12-02', 'Approved', '', 'NOPE', '2', 'NO_LONGER_NEEDED', ''].join('\t'),
+  ].join('\n');
+  for (const round of [1, 2]) {
+    const r = await storeReturns(hub.db, amz.id, normalizeReturnReport(retTsv, 'MFN'));
+    steps.push({ step: `store returns round ${round}`, status: 200, data: r });
+  }
+  await admin('returns', '/api/returns');
+  await admin('returns self-ship', '/api/returns?kind=MFN&q=defective');
+  await admin('returns unmatched', '/api/returns?unmatched=1');
+  if (amzOrd) await admin('returns for order', `/api/returns?orderId=${amzOrd.id}`);
+  await admin('returns sync flipkart (not yet)', '/api/returns/sync', { body: { accountId: fk.id } });
+
+  // Reports page (Amazon Reports API; only the parts that need no Amazon call).
+  await admin('report types', '/api/reports/types');
+  await admin('report request flipkart', '/api/reports/request', { body: { accountId: fk.id, reportType: 'GET_FLAT_FILE_OPEN_LISTINGS_DATA' } });
+  await admin('report request bad type', '/api/reports/request', { body: { reportType: 'NOPE' } });
+
+  // Issues / Tickets (migration 0003).
+  const ord = (await admin('orders for issues', '/api/orders?tab=all&limit=1')).orders?.[0];
+  const iss = await admin('raise issue', '/api/issues', { body: { title: 'Damaged on arrival', category: 'return', priority: 'high', orderId: ord?.id, externalCaseId: '1122334455', note: 'first note', followUpAt: '2020-01-01' } });
+  await admin('raise issue 2', '/api/issues', { body: { title: 'Payment short', category: 'payment', followUpAt: '2099-01-01' } });
+  await admin('issue bad category', '/api/issues', { body: { title: 'x', category: 'nope' } });
+  await admin('issue status', `/api/issues/${iss.id}`, { method: 'PATCH', body: { status: 'waiting_channel', externalCaseId: '1122334456', note: 'asked again' } });
+  await admin('issue note', `/api/issues/${iss.id}/notes`, { body: { body: 'Amazon replied: 50% refund' } });
+  await admin('issue detail', `/api/issues/${iss.id}`);
+  await admin('issues active', '/api/issues');
+  await admin('issues search', '/api/issues?q=11223344');
+  await admin('issues due', '/api/issues?due=1');
+  await admin('issues by order', `/api/issues?status=all&orderId=${ord?.id}`);
+  await admin('issue resolve', `/api/issues/${iss.id}`, { method: 'PATCH', body: { status: 'resolved' } });
+  await admin('issues resolved', '/api/issues?status=resolved');
+
   await admin('banners', '/api/alerts/banners');
   await admin('dashboard', '/api/dashboard');
+  await admin('orders stage pending', '/api/orders?tab=all&platform=amazon&stage=pending');
+  await admin('orders fba tab', '/api/orders?tab=fba');
+  await admin('orders pending tab (no fba)', '/api/orders?tab=pending&limit=200');
+  await admin('order counts with fba', '/api/orders/counts');
+  // Approval desk: pre-check, approve (approve + hold), hold / release / undo. Same answers on SQLite and MySQL.
+  const pend = ((await admin('pending for approval', '/api/orders?tab=all&limit=200&sort=oldest')).orders ?? []).map((o: { id: number }) => o.id);
+  await admin('approve precheck', '/api/orders/approve/precheck', { body: { orderIds: pend.slice(0, 40) } });
+  await admin('approve', '/api/orders/approve', { body: { orderIds: pend.slice(0, 40) } });
+  await admin('approve again', '/api/orders/approve', { body: { orderIds: pend.slice(0, 40) } });
+  const approvedOne = ((await admin('in progress after approve', '/api/orders?tab=in_progress&limit=5')).orders ?? [])[0];
+  if (approvedOne) {
+    await admin('hold approved', `/api/orders/${approvedOne.id}/hold`, { body: { note: 'tour hold' } });
+    await admin('release hold', `/api/orders/${approvedOne.id}/release`, { body: { note: 'tour release' } });
+    await admin('approve one', '/api/orders/approve', { body: { orderIds: [approvedOne.id] } });
+    await admin('undo approval', `/api/orders/${approvedOne.id}/unapprove`, { body: {} });
+    await admin('order detail', `/api/orders/${approvedOne.id}`);
+  }
+  await admin('on hold tab', '/api/orders?tab=on_hold&limit=200');
+  await admin('orders stage unshipped', '/api/orders?tab=all&fulfillment=AMAZON_SELF_SHIP&stage=unshipped');
+  await admin('orders ship by today', '/api/orders?tab=all&due=today');
+  await admin('orders ship by tomorrow', '/api/orders?tab=all&due=tomorrow');
   await admin('audit', '/api/audit?limit=500');
   await admin('audit by action', '/api/audit?action=auth.');
   await packer('logout', '/api/auth/logout', { body: {} });

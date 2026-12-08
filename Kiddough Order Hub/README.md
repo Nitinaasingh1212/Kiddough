@@ -26,6 +26,7 @@ Cloudflare Workers + Hono · D1 · R2 · Cron Triggers · React + Vite 7 + Tailw
 npm install                      # if npm asks, approve install scripts for esbuild and workerd
 cp .dev.vars.example .dev.vars   # then set DB_* (Hostinger MySQL), PIN_PEPPER, SETUP_TOKEN and CHANNEL_SECRETS_KEY
 npm run dev                      # builds, then serves app + API on http://localhost:3000 (PORT in .dev.vars)
+# A file named .env (same keys) is read too; both are git-ignored.
 ```
 
 **All data is stored in the Hostinger MySQL database**, also when running on your computer: `npm run dev` reads `DB_*`
@@ -169,6 +170,14 @@ What "Test connection" checks (read-only, safe in dry run):
 A health check runs for every enabled account daily at 09:00 IST (cron `30 3 * * *`).
 A failing account shows a red banner on every page, and admins are notified.
 
+## Home dashboard
+
+Like Seller Central's Manage Orders: one box per channel and fulfilment type (Amazon Easy Ship, Self Ship, FBA, later
+Flipkart) with **Pending** (payment not confirmed yet), **Unshipped**, **Cancelled** and **Sent** in the last 7 days,
+plus **late**, **ship by today** and **ship by tomorrow** (IST). Every number opens exactly those orders on the Orders
+page. FBA is shown for information only (Amazon ships it). Below: listings that need a fix (and a red banner for
+suppressed listings), returns in the last 30 days, open issues (and how many are due) and failing integrations.
+
 ## Orders (Phase 2: read-only intake)
 
 Every **enabled API-tier** Amazon or Flipkart account is synced **every 10 minutes** (cron `*/10`), or with **Sync now** on the
@@ -189,6 +198,103 @@ Orders page or the account page. The sync only *reads* from the channels, so it 
 To confirm with real accounts (the docs we could read did not settle these, and the code handles them defensively):
 Flipkart payment-type field (until confirmed, payment may show "?"), whether Flipkart `priceComponents` are per unit or per line
 (treated as per line), how Flipkart's `nextPageUrl` is called (GET), and the Flipkart sandbox host.
+
+## Listings (Listings page)
+
+Everything you have listed on Amazon.in: SKU, ASIN (links to amazon.in), title, image, **status** (Buyable / Not buyable /
+**Suppressed**), self-ship or FBA, price, stock, and the **problems Amazon reports** for each listing (errors and warnings,
+with the field, e.g. missing brand). Filters: with issues, errors, suppressed, not buyable, **not mapped**. A listing
+that is not mapped to a master SKU has a **Map** button with a suggestion (same SKU code, or the same ignoring case,
+spaces and `- _ / .`). Suppressed listings show a red banner.
+
+The snapshot is refreshed **daily at 09:00 IST** and with **Sync listings now** (read-only, also in dry run). It uses the
+SP-API Listings Items API (`searchListingsItems`), which needs the **Product Listing** role on the app (Seller Central →
+Develop Apps → Edit App → add the role, then authorize the app again and paste the new refresh token on the account).
+Without the role the sync fails with that message and the previous snapshot stays. The account needs its **Seller ID
+(Merchant Token)** set. Flipkart and Shopify listings come later.
+
+## Order page
+
+Click an order id to see it like Seller Central's Order details: **Order summary** (ship by, deliver by, purchase date,
+shipping service, fulfilment, sales channel, payment), **Sales proceeds** (items total, tax, grand total), **Order
+contents** (per item: Sent / Unshipped, product title linking to amazon.in, ASIN, SKU, master SKU, condition, order item
+ID, qty, unit price, item subtotal / tax / total) and **Packages** (ship date, carrier, shipping service, tracking ID,
+package status). **Refresh from Amazon** re-reads the order (read-only); orders stored before package details were
+requested load them automatically the first time they are opened. Buyer name, full address and phone appear only after
+Amazon grants the restricted Direct-to-Consumer Shipping role.
+
+## Approving orders (Orders page)
+
+Tick orders in **Pending approval** (or the box in the header for the whole page) → **Approve selected**. Order Hub first
+checks every order and shows the result before anything changes:
+- **Will be approved** → moves to *In progress* (approved by you, with time).
+- **Goes on hold** (with the reason) → *On hold*: SKU not mapped, COD above the limit, COD to a blocked pincode / phone,
+  possible duplicate (same phone + product within 24 h). Each check can be switched off and the COD limit set under
+  Settings → Approval.
+- **Left as is**: FBA (Amazon ships it), Amazon *Pending* (payment not confirmed yet; it becomes Unshipped on its own),
+  already approved / shipped / cancelled.
+Past dispatch-by is a warning, not a hold. On the order page: **Approve**, **Put on hold** (reason required), **Release
+hold** (note required) and **Undo approval**. Every change is in the order history and the audit log; each bulk approval
+is one job.
+
+Approving changes **Order Hub only**. The channel step after it (Amazon Easy Ship pickup slot + label, courier AWB for
+Self Ship, Flipkart label) is listed per order but not sent yet; it comes next, starting in dry run.
+
+## Returns (Returns page)
+
+Returns Amazon reports for your orders, last 30 days: **self-ship** returns (coming back to you: reason, Amazon status,
+return tracking id, refund) and **FBA** returns (back to Amazon's warehouse: condition/disposition, customer comment).
+Each return links to its order; the order moves to *Return requested* (self-ship) or *Returned* (FBA) and the order page
+shows a Returns card. Filters: self-ship, FBA, order not in hub; search by order id, SKU, reason or tracking id. **Raise
+issue / claim** opens an Issue on the order (use it for SAFE-T or reimbursement claims and keep the case id there).
+
+Refreshed **daily at 09:00 IST** and with **Sync returns now** (read-only). It uses the SP-API Reports API, which needs
+the **Amazon Fulfillment** role (FBA returns) and **Inventory and Order Tracking** (self-ship returns) on the app. If Amazon
+is still preparing a report the sync says so; press the button again a minute later. The report columns are matched by
+name; if Amazon's layout differs the sync fails with the column names it saw (send them over so the mapping can be fixed).
+
+## Reports (Reports page)
+
+The same reports as Seller Central → Inventory → Inventory reports, through the Amazon Reports API. Roles that see it:
+admin, manager, accounts (`reports.view`).
+
+- Tabs: **Inventory reports** (Inventory Report, All / Active / Inactive / Cancelled listings…), **Seller fulfilled reports**
+  (All Orders by order date or last update, Seller Fulfilled Returns; pick a date range, up to 31 days) and **FBA inventory
+  reports** (needs the *Amazon Fulfillment* role on the app; without it the tab says so).
+- **Request** asks Amazon to prepare a report. It shows as *In queue* → *Done*, usually within 1–15 minutes; press **Refresh**.
+- **Download CSV** saves the report as CSV (opens in Excel and Google Sheets); **.txt** gives Amazon's own tab-separated file. The list shows every report of the last 90 days,
+  also ones requested in Seller Central or by the hub's own syncs.
+- Requesting a report changes nothing on the Amazon account. Requests and downloads are written to the audit log.
+
+### Google Sheet (FBA stock)
+
+**Send to Google Sheet** (on an *FBA Inventory (Inventory Health)* report, FBA tab) does what used to be done by hand:
+download the FBA report and paste it into the sheet's **Amazon FBA Report** tab. The sheet's own formulas then update
+Amazon stock, and the reorder desk reads the same tab.
+
+Set up once:
+
+1. Google Sheet → Extensions → Apps Script. Add a file **HubSync** (Script) and paste [apps-script/HubSync.gs](apps-script/HubSync.gs).
+2. In Code.gs, inside `doPost`, just above `else throw new Error('Unknown change ...`, add:
+   `else if (body.action === 'amazonFbaReport') out = amazonFbaReport(ctx, body);`
+3. Deploy → Manage deployments → edit → Version: **New version** → Deploy (the /exec link stays the same).
+4. In the hub's `.env`: `SHEET_URL=` the /exec link, `SHEET_TOKEN=` the TOKEN from Apps Script → Project Settings →
+   Script properties. Restart the hub. Never paste the token in chat or commit it.
+
+Each send: refuses a report without snapshot-date / asin / units-shipped-t30 / units-shipped-t90; keeps the old tab in
+**Amazon FBA Report (previous)**; replaces only the report's own columns (formula columns to the right, after a blank or a
+non-Amazon header, stay); writes one line to **Desk log**; and is written to the hub's audit log.
+Needs the *Amazon Fulfillment* role on the Amazon app (FBA reports).
+
+## Issues / Tickets (Issues page)
+
+Amazon and Flipkart have no API for seller-support cases, so the team raises the case on the seller panel and tracks it
+here. **Issues → New issue**, or **Raise issue** on an order: title, category (order, shipment, return, payment,
+listing, inventory, account), priority, marketplace **case id**, owner, **follow-up date** and notes. Status: Open →
+Waiting on marketplace / Waiting on us → Resolved / Closed; every change is written to the issue's timeline and the audit
+log. Active issues whose follow-up date has passed show an amber banner. Links open the Seller Central case log
+(`sellercentral.amazon.in/cu/case-dashboard`). Permissions: admin and manager raise and edit (`issues.manage`), packers
+can view (`issues.view`).
 
 ## Imports (Import page)
 

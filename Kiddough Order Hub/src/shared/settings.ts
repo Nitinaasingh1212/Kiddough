@@ -29,6 +29,12 @@ export const SETTINGS: SettingDef[] = [
   { key: 'ops.due_soon_hours', label: 'Banner: dispatch-by due within (hours)', group: 'Operations', type: 'number', default: 4 },
   { key: 'ops.cutoff_warn_minutes', label: 'Banner: pickup cut-off warning (minutes)', group: 'Operations', type: 'number', default: 60 },
 
+  // Approval checks (SPEC 6.5): a failing order goes On hold with the reason instead of being approved
+  { key: 'approval.check_sku_mapped', label: 'Hold orders with a SKU that is not mapped', group: 'Approval', type: 'boolean', default: true },
+  { key: 'approval.cod_max_paise', label: 'Hold COD orders above (₹, 0 = no limit)', group: 'Approval', type: 'money', default: 0 },
+  { key: 'approval.check_risk_lists', label: 'Hold COD orders to blocked pincodes / phone numbers', group: 'Approval', type: 'boolean', default: true },
+  { key: 'approval.check_duplicates', label: 'Hold possible duplicates (same phone + product within 24 h)', group: 'Approval', type: 'boolean', default: true },
+
   // Safety
   { key: 'safety.kill_switch', label: 'GLOBAL KILL SWITCH: pause all outbound writes and auto-approval', group: 'Safety', type: 'boolean', default: false },
 

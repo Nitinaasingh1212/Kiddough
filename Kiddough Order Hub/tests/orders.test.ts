@@ -93,7 +93,7 @@ describe('Amazon normalizer (Orders API v2026-01-01)', () => {
     expect(orders[4].status).toBe('CANCELLED');
   });
   it('asks for buyer data only when the PII role is granted', () => {
-    expect(amazonIncludedData({})).toEqual(['FULFILLMENT', 'PROCEEDS', 'PAYMENT']);
+    expect(amazonIncludedData({})).toEqual(['FULFILLMENT', 'PROCEEDS', 'PAYMENT', 'PACKAGES']);
     expect(amazonIncludedData({ pii_access: true })).toContain('RECIPIENT');
   });
   it('starts the first sync N days back', () => {

@@ -49,6 +49,45 @@ Keep all existing behaviour and tests green. Every change below is **additive**:
    compares every answer with SQLite; run it (Docker) before each commit that touches SQL. A TEXT column used in an index
    becomes VARCHAR on MySQL (decided from all migrations); a later migration that indexes an existing non-indexed TEXT
    column must also change that column on MySQL.
+10. **Amazon first, everything Amazon offers (owner, 2026-12-07).** Track every Amazon activity in the hub: orders,
+   listings, returns, claims, payments, FBA stock, shipments, alerts, buyer messages and support tickets. The Amazon track
+   below runs **before** Steps 3–7 (Flipkart is waiting on Flipkart's app approval anyway). Owner approved: the new
+   `issues` tables (schema change), and building the **write** features now with **dry run ON** (nothing reaches Amazon
+   until the owner switches dry run off for that account; going live still follows Phase 3 rules: dry run → 1–2 real
+   orders with approval). Each Amazon feature needs its SP-API role on the app; the README lists which.
+
+## 3a. Amazon track (one commit per step; stop after each step and show its check)
+
+- **A1 Issues / Tickets** ✅: no API exists for seller-support cases, so cases are recorded here (`issues`,
+  `issue_notes`, migration 0003): linked to an order / account / SKU, the marketplace case id, status
+  (open → waiting on marketplace / us → resolved / closed), priority, owner, follow-up date (amber banner when due),
+  notes timeline, links to the Seller Central case log. Order page: "Raise issue".
+- **A2 Listings & listing issues** ✅ (role: Product Listing): Listings Items `searchListingsItems` (summaries, issues,
+  offers, fulfillmentAvailability; 20 per page, one page after the other) → `channel_listings_cache` (+ ASIN, product
+  type, fulfilment, stock, suppressed, error/warning counts, image; migration 0004, approved) and
+  `channel_listing_issues`. Full snapshot per account (a listing gone from Amazon is removed only when every page was
+  read), master-SKU suggestions (same code, or same ignoring case and - _ / . spaces), counts in `channel_sync_stats`,
+  result in the audit log. Daily with the 09:00 health check + "Sync listings now". Listings page; red banner for
+  suppressed listings. A refused call keeps the previous snapshot and names the missing role.
+- **A3 Returns** ✅ (role: Amazon Fulfillment and/or Inventory and Order Tracking): Reports API (newest DONE report of the
+  last 3 days, else create one and wait up to 60 s; daily 09:00 waits up to 120 s) for
+  `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (self-ship) and `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA` (FBA), last 30
+  days → `returns` + `return_items` (idempotent per RMA / license plate). Linked orders move to RETURN_REQUESTED (self-ship)
+  or RETURNED (FBA). Returns page + returns card on the order page. Claims (SAFE-T / reimbursement) are raised as an
+  Issue from a return ("Raise issue / claim") instead of a separate `claims` table. Report columns are read by header
+  name with aliases; the real headers were not verifiable from the docs — check the first real sync.
+- **A4 Payments** (role: Finance and Accounting): Finances API events + settlement reports → per-order fees and payout,
+  short payments flagged → `disputes` / an issue.
+- **A5 FBA stock** (role: Amazon Fulfillment): FBA inventory summaries per SKU (read).
+- **A6 Shipments** (read): shipment and tracking data reported by Amazon per order (carrier, tracking id, status).
+- **A7 Live alerts**: Notifications API (ORDER_CHANGE, LISTINGS_ITEM_ISSUES_CHANGE …) needs an AWS SQS queue (ask before
+  adding a paid service); polling stays the fallback.
+- **Approval desk, step 1** ✅ (owner asked to approve from the hub, 8 Dec 2026): pre-check → approve / hold / skip in Order
+  Hub only (SPEC 6.5 checks: SKU mapped, COD limit, risk lists, duplicates; Amazon Pending and FBA skipped), manual
+  hold / release / undo, one `jobs` row per bulk approval, settings group "Approval". No marketplace call. Next: the
+  channel step per type (Easy Ship slots + label, Self Ship courier + confirm shipment, Flipkart label) in dry run.
+- **A8 Write features, dry run ON**: buyer review request (Solicitations), stock push (Listings), Easy Ship labels /
+  pickup. Every call goes through the dry-run + kill-switch guard and is logged; live only after the owner's go.
 
 ---
 

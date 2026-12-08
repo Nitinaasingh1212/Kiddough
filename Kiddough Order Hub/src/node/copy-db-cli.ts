@@ -19,6 +19,7 @@ function localD1File(): string {
 async function main() {
   // DB_* may be kept in .dev.vars (git-ignored) so the password never has to be typed on the command line.
   if (existsSync('.dev.vars')) process.loadEnvFile('.dev.vars');
+  if (existsSync('.env')) process.loadEnvFile('.env');
   const args = process.argv.slice(2);
   const fromAt = args.indexOf('--from');
   const from = fromAt >= 0 ? args[fromAt + 1] : localD1File();

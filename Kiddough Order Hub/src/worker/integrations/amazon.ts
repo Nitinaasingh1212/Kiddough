@@ -106,7 +106,8 @@ export function normalizeAmazonOrder(o: AmzOrder): NormalizedOrder {
 }
 
 export function amazonIncludedData(settings: Record<string, unknown>): string[] {
-  const base = ['FULFILLMENT', 'PROCEEDS', 'PAYMENT'];
+  // PACKAGES: carrier, tracking number, ship time and package status (works with the default roles; checked 8 Dec 2026).
+  const base = ['FULFILLMENT', 'PROCEEDS', 'PAYMENT', 'PACKAGES'];
   return settings.pii_access ? [...base, 'BUYER', 'RECIPIENT'] : base;
 }
 
@@ -129,9 +130,20 @@ async function accessToken(env: Env, account: AccountRow): Promise<string> {
   });
 }
 
-async function spGet(env: Env, account: AccountRow, path: string, params: URLSearchParams, label: string) {
+export function spGet(env: Env, account: AccountRow, path: string, params: URLSearchParams, label: string) {
+  return spRequest(env, account, 'GET', path, params, undefined, label);
+}
+
+/** SP-API call (read-only uses: GET, and POST to create a report). */
+export async function spRequest(env: Env, account: AccountRow, method: 'GET' | 'POST', path: string, params: URLSearchParams, body: unknown, label: string) {
   const token = await accessToken(env, account);
-  const res = await fetchRetry(`${AMAZON_EU_ENDPOINT}${path}${params.size ? `?${params}` : ''}`, { headers: { 'x-amz-access-token': token, accept: 'application/json' } }, { label, retries: 2 });
+  const headers: Record<string, string> = { 'x-amz-access-token': token, accept: 'application/json' };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const res = await fetchRetry(
+    `${AMAZON_EU_ENDPOINT}${path}${params.size ? `?${params}` : ''}`,
+    { method, headers, body: body === undefined ? undefined : JSON.stringify(body) },
+    { label, retries: 2 },
+  );
   if (res.status === 401 || res.status === 403) {
     dropToken(`amz:${account.id}:`);
     const msg = await errText(res);

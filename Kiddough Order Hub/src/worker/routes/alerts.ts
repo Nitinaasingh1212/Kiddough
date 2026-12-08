@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
+import { can } from '../auth';
+import { dueIssueCount } from './issues';
+import { suppressedListingCount } from './listings';
 import { nowIso } from '../lib/util';
 import { OPEN_STATUSES } from '../orders/status';
 import { getSetting } from './settings';
@@ -48,6 +51,14 @@ alertRoutes.get('/banners', async (c) => {
   ).all<{ id: number; display_name: string; last_sync_status: string }>();
   for (const a of syncBad.results) {
     banners.push({ level: 'red', kind: 'sync_failing', message: `${a.display_name}: order sync failing (${a.last_sync_status.slice(7, 160)})`, link: `/integrations/${a.id}` });
+  }
+  if (can(c.get('user'), 'catalog.view')) {
+    const sup = await suppressedListingCount(c.env.DB);
+    if (sup) banners.push({ level: 'red', kind: 'listings_suppressed', message: `${sup} listing(s) are suppressed: buyers cannot see them.`, link: '/listings?filter=suppressed' });
+  }
+  if (can(c.get('user'), 'issues.view')) {
+    const due = await dueIssueCount(c.env.DB);
+    if (due) banners.push({ level: 'amber', kind: 'issues_due', message: `${due} issue(s) are due for follow-up.`, link: '/issues?due=1' });
   }
   return c.json({ banners });
 });

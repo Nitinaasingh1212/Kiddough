@@ -113,11 +113,11 @@ export function ImportPage() {
     setBusy('commit');
     try {
       const up = await api<{ r2Key: string }>(`/api/import/upload?filename=${encodeURIComponent(file.name)}`, { raw: file, contentType: file.type || 'application/octet-stream' });
-      const r = await api<{ created: number; updated: number; listings: number; kits: number; errors: number }>('/api/import/commit', {
+      const r = await api<{ created: number; updated: number; listings: number; kits: number; errors: number; ordersMapped?: number }>('/api/import/commit', {
         body: { target: targetId, source, mapping, rows: parsed.rows, fileName: file.name + (sheet ? ` [${sheet}]` : ''), r2Key: up.r2Key, allowErrors },
       });
       setResult(
-        [r.created && `${r.created} SKUs created`, r.updated && `${r.updated} SKUs updated`, r.kits && `${r.kits} kits set`, r.listings && `${r.listings} channel mappings saved`, r.errors && `${r.errors} error rows skipped`]
+        [r.created && `${r.created} SKUs created`, r.updated && `${r.updated} SKUs updated`, r.kits && `${r.kits} kits set`, r.listings && `${r.listings} channel mappings saved`, r.ordersMapped && `${r.ordersMapped} order lines now mapped`, r.errors && `${r.errors} error rows skipped`]
           .filter(Boolean)
           .join(' · ') || 'Done',
       );

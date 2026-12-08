@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
-export const MIGRATIONS = ['0001_init.sql', '0002_channels.sql'];
+export const MIGRATIONS = ['0001_init.sql', '0002_channels.sql', '0003_issues.sql', '0004_listings.sql'];
 
 function toSqlite(v: unknown): unknown {
   if (v === undefined) throw new Error('D1_TYPE_ERROR: Type undefined is not supported');

@@ -87,7 +87,7 @@ describe('createNodeApp', () => {
   it('creates the database on first start, and on restart applies nothing', async () => {
     const dataDir = tempDir();
     const a = track(await createNodeApp({ dataDir, vars, log: quiet }));
-    expect(a.migrationsApplied).toEqual(['0001_init.sql', '0002_channels.sql']);
+    expect(a.migrationsApplied).toEqual(MIGRATIONS.map((m) => m.name));
     await a.close();
     const b = track(await createNodeApp({ dataDir, vars, log: quiet }));
     expect(b.migrationsApplied).toEqual([]);
@@ -103,7 +103,7 @@ describe('createNodeApp', () => {
     old.raw.close();
     const logs: string[] = [];
     const a = track(await createNodeApp({ dataDir, vars, log: (m) => logs.push(m) }));
-    expect(a.migrationsApplied).toEqual(['0002_channels.sql']);
+    expect(a.migrationsApplied).toEqual(MIGRATIONS.slice(1).map((m) => m.name));
     expect(readdirSync(join(dataDir, 'backups')).some((f) => f.includes('pre-migration'))).toBe(true);
     expect(a.raw!.prepare('SELECT channel_code FROM channel_accounts').get()).toEqual({ channel_code: 'AMAZON_1' });
     await a.close();

@@ -66,3 +66,10 @@ export function intParam(v: string | undefined, def: number, min = 0, max = Numb
   if (!Number.isFinite(n)) return def;
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
+
+const IST_MS = 5.5 * 3_600_000;
+/** Start of the IST day `offsetDays` from today, as a UTC ISO string. */
+export function istDayStart(offsetDays: number, now = Date.now()): string {
+  const istMidnight = Math.floor((now + IST_MS) / 86_400_000) * 86_400_000;
+  return new Date(istMidnight - IST_MS + offsetDays * 86_400_000).toISOString();
+}

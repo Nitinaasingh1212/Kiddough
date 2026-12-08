@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "npm run build:node && node --env-file-if-exists=.dev.vars dist/node/server.mjs",
+    "dev": "npm run build:node && node --env-file-if-exists=.dev.vars --env-file-if-exists=.env dist/node/server.mjs",
     "dev:d1": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

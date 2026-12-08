@@ -16,3 +16,7 @@ declare module 'node:sqlite' {
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
 }
+declare module 'node:vm' {
+  const vm: { createContext(o: object): object; runInContext(code: string, ctx: object): unknown };
+  export default vm;
+}

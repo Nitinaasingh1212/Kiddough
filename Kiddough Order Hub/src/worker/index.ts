@@ -7,6 +7,13 @@ import { auditRoutes } from './routes/audit';
 import { catalogRoutes } from './routes/catalog';
 import { importRoutes } from './routes/imports';
 import { integrationRoutes, runAllHealthChecks } from './routes/integrations';
+import { issueRoutes } from './routes/issues';
+import { listingRoutes } from './routes/listings';
+import { syncAllListings } from './listings/sync';
+import { returnRoutes } from './routes/returns';
+import { reportRoutes } from './routes/reports';
+import { dashboardBoard } from './dashboard';
+import { syncAllReturns } from './returns/sync';
 import { orderRoutes } from './routes/orders';
 import { syncAllAccounts } from './orders/sync';
 import { settingsRoutes } from './routes/settings';
@@ -43,6 +50,10 @@ api.route('/import', importRoutes);
 api.route('/integrations', integrationRoutes);
 api.route('/alerts', alertRoutes);
 api.route('/orders', orderRoutes);
+api.route('/issues', issueRoutes);
+api.route('/listings', listingRoutes);
+api.route('/returns', returnRoutes);
+api.route('/reports', reportRoutes);
 
 api.get('/dashboard', requirePerm('dashboard.view'), async (c) => {
   const [skus, accounts, runs, orders] = await c.env.DB.batch([
@@ -50,12 +61,12 @@ api.get('/dashboard', requirePerm('dashboard.view'), async (c) => {
     c.env.DB.prepare('SELECT id, platform, display_name, tier, enabled, dry_run, health_status, health_checked_at, last_error, last_sync_at, last_sync_status FROM channel_accounts ORDER BY platform, display_name'),
     c.env.DB.prepare('SELECT r.target, r.file_name, r.total_rows, r.created_count, r.updated_count, r.error_count, r.created_at, u.name AS user_name FROM import_runs r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.id DESC LIMIT 5'),
     c.env.DB.prepare(
-      `SELECT ca.id, ca.display_name, ca.platform, COUNT(o.id) AS total, COALESCE(SUM(o.status = 'NEW'), 0) AS pending,
+      `SELECT ca.id, ca.display_name, ca.platform, COUNT(o.id) AS total, COALESCE(SUM(o.status = 'NEW' AND (o.fulfillment_type IS NULL OR o.fulfillment_type <> 'AMAZON_FBA')), 0) AS pending,
               COALESCE(SUM(o.order_date >= ?), 0) AS last_24h
          FROM channel_accounts ca LEFT JOIN orders o ON o.channel_account_id = ca.id GROUP BY ca.id ORDER BY ca.platform, ca.display_name`,
     ).bind(new Date(Date.now() - 86_400_000).toISOString()),
   ]);
-  return c.json({ catalog: skus.results[0], accounts: accounts.results, recentImports: runs.results, ordersByAccount: orders.results });
+  return c.json({ catalog: skus.results[0], accounts: accounts.results, recentImports: runs.results, ordersByAccount: orders.results, ...(await dashboardBoard(c.env.DB)) });
 });
 
 app.route('/api', api);
@@ -69,6 +80,19 @@ export default {
       ctx.waitUntil(
         runAllHealthChecks(env).then(
           (n) => console.log(JSON.stringify({ cron: event.cron, healthChecked: n })),
+          (e) => console.error(JSON.stringify({ cron: event.cron, error: String(e) })),
+        ),
+      );
+      // Daily listing snapshot, then returns reports (read-only).
+      ctx.waitUntil(
+        syncAllReturns(env, { waitMs: 120_000 }).then(
+          (r) => console.log(JSON.stringify({ cron: event.cron, returns: r.map((x) => ({ id: x.accountId, ok: x.ok, created: x.created, error: x.error?.slice(0, 200) })) })),
+          (e) => console.error(JSON.stringify({ cron: event.cron, error: String(e) })),
+        ),
+      );
+      ctx.waitUntil(
+        syncAllListings(env).then(
+          (r) => console.log(JSON.stringify({ cron: event.cron, listings: r.map((x) => ({ id: x.accountId, ok: x.ok, n: x.listings, error: x.error?.slice(0, 200) })) })),
           (e) => console.error(JSON.stringify({ cron: event.cron, error: String(e) })),
         ),
       );

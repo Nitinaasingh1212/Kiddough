@@ -14,7 +14,11 @@ interface Banner {
 const NAV: { to: string; label: string; perm: string }[] = [
   { to: '/', label: 'Home', perm: 'dashboard.view' },
   { to: '/orders', label: 'Orders', perm: 'orders.view' },
+  { to: '/returns', label: 'Returns', perm: 'orders.view' },
+  { to: '/reports', label: 'Reports', perm: 'reports.view' },
+  { to: '/issues', label: 'Issues', perm: 'issues.view' },
   { to: '/catalog', label: 'Catalog', perm: 'catalog.view' },
+  { to: '/listings', label: 'Listings', perm: 'catalog.view' },
   { to: '/import', label: 'Import', perm: 'import.run' },
   { to: '/integrations', label: 'Integrations', perm: 'integrations.view' },
   { to: '/users', label: 'Users', perm: 'users.manage' },
@@ -124,7 +128,7 @@ export function Layout() {
               </li>
             ))}
           </ul>
-          <p className="mt-6 px-3 text-xs text-slate-400">Approval, labels and warehouse modules arrive in Phases 3–6.</p>
+          <p className="mt-6 px-3 text-xs text-slate-400">Approval works in Order Hub. Labels, AWB booking and warehouse modules come next.</p>
         </nav>
         <main className="min-w-0 flex-1 p-4 sm:p-6">
           <Outlet />

@@ -1,6 +1,7 @@
 // Writes validated import records to D1. Each chunk is one atomic D1 batch.
 
 import { nowIso, runBatches } from '../lib/util';
+import { applyAllMappingsToOrders } from '../orders/upsert';
 import type { ImportContext, KitRecord, ListingRecord, MasterSkuRecord, TargetId } from './targets';
 
 export async function loadImportContext(db: D1Database): Promise<ImportContext> {
@@ -19,6 +20,8 @@ export interface ApplyResult {
   updated: number;
   listings: number;
   kits: number;
+  /** Order items that got their master SKU from the new mappings. */
+  ordersMapped?: number;
 }
 
 export async function applyImport(db: D1Database, target: TargetId, records: unknown[]): Promise<ApplyResult> {
@@ -75,7 +78,8 @@ async function applyMasterSkus(db: D1Database, records: MasterSkuRecord[]): Prom
   // SKUs first (components and listings reference them).
   await runBatches(db, skuStmts);
   await runBatches(db, linkStmts);
-  return { created: records.filter((r) => r.isNew).length, updated: records.filter((r) => !r.isNew).length, listings, kits };
+  const ordersMapped = listings ? await applyAllMappingsToOrders(db) : 0;
+  return { created: records.filter((r) => r.isNew).length, updated: records.filter((r) => !r.isNew).length, listings, kits, ordersMapped };
 }
 
 async function applyKits(db: D1Database, records: KitRecord[]): Promise<ApplyResult> {
@@ -103,5 +107,5 @@ async function applyListings(db: D1Database, records: ListingRecord[]): Promise<
       .bind(r.accountId, r.channelSku, r.masterSku, ...opt.map((k) => r[k]!));
   });
   await runBatches(db, stmts);
-  return { created: 0, updated: 0, listings: records.length, kits: 0 };
+  return { created: 0, updated: 0, listings: records.length, kits: 0, ordersMapped: await applyAllMappingsToOrders(db) };
 }

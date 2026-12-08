@@ -6,6 +6,10 @@ import { AuditPage } from './pages/Audit';
 import { CatalogPage } from './pages/Catalog';
 import { HomePage } from './pages/Home';
 import { ImportPage } from './pages/Import';
+import { IssueDetailPage, IssuesPage } from './pages/Issues';
+import { ListingsPage } from './pages/Listings';
+import { ReturnsPage } from './pages/Returns';
+import { ReportsPage } from './pages/Reports';
 import { AccountDetailPage, IntegrationsPage } from './pages/Integrations';
 import { LoginPage } from './pages/Login';
 import { MappingPage, OrderDetailPage, OrdersPage } from './pages/Orders';
@@ -30,6 +34,11 @@ export function App() {
         <Route path="orders" element={<Guard perm="orders.view"><OrdersPage /></Guard>} />
         <Route path="orders/mapping" element={<Guard perm="orders.view"><MappingPage /></Guard>} />
         <Route path="orders/:id" element={<Guard perm="orders.view"><OrderDetailPage /></Guard>} />
+        <Route path="returns" element={<Guard perm="orders.view"><ReturnsPage /></Guard>} />
+        <Route path="reports" element={<Guard perm="reports.view"><ReportsPage /></Guard>} />
+        <Route path="issues" element={<Guard perm="issues.view"><IssuesPage /></Guard>} />
+        <Route path="issues/:id" element={<Guard perm="issues.view"><IssueDetailPage /></Guard>} />
+        <Route path="listings" element={<Guard perm="catalog.view"><ListingsPage /></Guard>} />
         <Route path="catalog" element={<Guard perm="catalog.view"><CatalogPage /></Guard>} />
         <Route path="catalog/sku" element={<Guard perm="catalog.view"><SkuDetailPage /></Guard>} />
         <Route path="import" element={<Guard perm="import.run"><ImportPage /></Guard>} />

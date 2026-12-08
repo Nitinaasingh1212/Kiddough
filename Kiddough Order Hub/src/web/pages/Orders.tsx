@@ -3,6 +3,9 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { api, fmtDateTime, fmtRupees } from '../api';
 import { useAuth } from '../auth';
 import { useApi } from '../hooks';
+import { OrderIssuesCard } from './Issues';
+import { OrderReturnsCard } from './Returns';
+import { ApproveModal, OrderApprovalCard } from './Approval';
 import { Alert, Badge, Button, Card, Field, Input, Modal, PageHeader, Select, Spinner, cx } from '../components/ui';
 
 // ───────────────────────── shared bits ─────────────────────────
@@ -26,13 +29,14 @@ interface OrderRow {
   ship_pincode: string | null;
   shipment_ids: string | null;
   items: OrderItem[];
+  hold_reasons: string[];
 }
 interface SyncAccount { id: number; platform: string; display_name: string; tier: string; enabled: number; dry_run: number; last_sync_at: string | null; last_sync_status: string | null; sync_skip: string | null }
 interface Counts { tabs: Record<string, number>; overdue: number; dueSoon: number; dueSoonHours: number; unmappedOpenOrders: number; accounts: SyncAccount[] }
 
 const PLATFORM_COLOR: Record<string, 'amber' | 'blue' | 'green' | 'purple' | 'red'> = { amazon: 'amber', flipkart: 'blue', shopify: 'green', meesho: 'purple', firstcry: 'red' };
 const PLATFORM_LABEL: Record<string, string> = { amazon: 'Amazon', flipkart: 'Flipkart', shopify: 'Shopify', meesho: 'Meesho', firstcry: 'FirstCry' };
-const FULFILLMENT_LABEL: Record<string, string> = { AMAZON_FBA: 'FBA', AMAZON_EASY_SHIP: 'Easy Ship', AMAZON_SELF_SHIP: 'Self Ship', FLIPKART_STANDARD: 'Flipkart' };
+export const FULFILLMENT_LABEL: Record<string, string> = { AMAZON_FBA: 'FBA', AMAZON_EASY_SHIP: 'Easy Ship', AMAZON_SELF_SHIP: 'Self Ship', FLIPKART_STANDARD: 'Flipkart' };
 const STATUS_COLOR: Record<string, 'blue' | 'amber' | 'purple' | 'green' | 'slate' | 'red'> = {
   NEW: 'blue', ON_HOLD: 'amber', APPROVED: 'purple', PICKING: 'purple', PACKED: 'purple', LABEL_READY: 'purple', READY_TO_DISPATCH: 'purple',
   HANDED_OVER: 'green', DISPATCHED: 'green', DELIVERED: 'green', CANCELLED: 'slate', RETURN_REQUESTED: 'amber', RETURNED: 'amber', ERROR: 'red',
@@ -42,14 +46,16 @@ const STATUS_LABEL: Record<string, string> = {
   HANDED_OVER: 'Handed over', DISPATCHED: 'Dispatched', DELIVERED: 'Delivered', CANCELLED: 'Cancelled', RETURN_REQUESTED: 'Return requested', RETURNED: 'Returned', ERROR: 'Needs attention',
 };
 const TABS: [string, string][] = [
-  ['pending', 'Pending'], ['on_hold', 'On hold'], ['in_progress', 'In progress'], ['shipped', 'Shipped'], ['cancelled', 'Cancelled'], ['returns', 'Returns'], ['error', 'Needs attention'], ['all', 'All'],
+  ['pending', 'Pending approval'], ['on_hold', 'On hold'], ['in_progress', 'In progress'], ['fba', 'FBA (Amazon ships)'], ['shipped', 'Shipped'], ['cancelled', 'Cancelled'], ['returns', 'Returns'], ['error', 'Needs attention'], ['all', 'All'],
 ];
 const OPEN = ['NEW', 'ON_HOLD', 'APPROVED', 'PICKING', 'PACKED', 'LABEL_READY', 'READY_TO_DISPATCH', 'ERROR'];
 
 export function PlatformBadge({ platform }: { platform: string }) {
   return <Badge color={PLATFORM_COLOR[platform] ?? 'slate'}>{PLATFORM_LABEL[platform] ?? platform}</Badge>;
 }
-export function StatusBadge({ status }: { status: string }) {
+export function StatusBadge({ status, fulfillment }: { status: string; fulfillment?: string | null }) {
+  // FBA: Amazon packs and ships it, nothing for us to approve.
+  if (fulfillment === 'AMAZON_FBA' && OPEN.includes(status)) return <Badge color="purple">With Amazon (FBA)</Badge>;
   return <Badge color={STATUS_COLOR[status] ?? 'slate'}>{STATUS_LABEL[status] ?? status}</Badge>;
 }
 
@@ -226,16 +232,24 @@ export function OrdersPage() {
   const [msg, setMsg] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [syncing, setSyncing] = useState<number | 'all' | null>(null);
   const [mapTarget, setMapTarget] = useState<{ accountId: number; accountName: string; channelSku: string } | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [approveIds, setApproveIds] = useState<number[] | null>(null);
 
   const params = new URLSearchParams();
   params.set('tab', tab);
-  for (const k of ['account', 'payment', 'due', 'unmapped', 'q', 'sort', 'fulfillment']) {
+  for (const k of ['account', 'payment', 'due', 'unmapped', 'q', 'sort', 'fulfillment', 'stage', 'from', 'platform']) {
     const v = sp.get(k);
     if (v) params.set(k, v);
   }
   params.set('limit', String(pageSize));
   params.set('offset', String(page * pageSize));
   const list = useApi<{ orders: OrderRow[]; total: number }>(`/api/orders?${params}`);
+  const paramKey = params.toString();
+  useEffect(() => setSelected(new Set()), [paramKey]);
+  const canApprove = can('orders.approve');
+  const selectable = (o: OrderRow) => o.status === 'NEW' && o.fulfillment_type !== 'AMAZON_FBA';
+  const pageSelectable = (list.data?.orders ?? []).filter(selectable);
+  const toggle = (id: number) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const counts = useApi<Counts>('/api/orders/counts');
 
   // Refresh every minute so the list stays live while the cron syncs.
@@ -284,7 +298,7 @@ export function OrdersPage() {
     <div className="space-y-4">
       <PageHeader
         title="Orders"
-        subtitle="All channels in one list. Amazon and Flipkart sync every 10 minutes (read-only: nothing is changed on the channels yet)."
+        subtitle="All channels in one list. Amazon and Flipkart sync every 10 minutes. Approving changes Order Hub only; nothing is sent to the channels yet."
         actions={
           <>
             <Link to="/orders/mapping"><Button variant="secondary">SKU mapping</Button></Link>
@@ -334,11 +348,23 @@ export function OrdersPage() {
           <option value="newest">Sort: newest orders</option>
           <option value="oldest">Sort: oldest orders</option>
         </Select>
-        {[...sp.keys()].some((k) => ['account', 'payment', 'due', 'unmapped', 'q', 'sort'].includes(k)) && (
+        {(sp.get('fulfillment') || sp.get('stage') || sp.get('from') || ['today', 'tomorrow'].includes(sp.get('due') ?? '')) && (
+          <span className="text-xs text-slate-500">
+            Showing: {[FULFILLMENT_LABEL[sp.get('fulfillment') ?? ''] ?? sp.get('fulfillment'), sp.get('stage') === 'pending' ? 'payment pending' : sp.get('stage') === 'unshipped' ? 'unshipped' : null, sp.get('due') === 'today' ? 'ship by today' : sp.get('due') === 'tomorrow' ? 'ship by tomorrow' : null, sp.get('from') ? `since ${fmtDateTime(sp.get('from'))}` : null].filter(Boolean).join(' · ')}
+          </span>
+        )}
+        {[...sp.keys()].some((k) => ['account', 'payment', 'due', 'unmapped', 'q', 'sort', 'fulfillment', 'stage', 'from', 'platform'].includes(k)) && (
           <Button variant="ghost" size="sm" onClick={() => (setSearch(''), setSp(new URLSearchParams({ tab })))}>Clear filters</Button>
         )}
       </div>
 
+      {canApprove && selected.size > 0 && (
+        <div className="sticky top-2 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-brand-200 bg-brand-50 px-3 py-2 text-sm shadow-sm">
+          <span className="font-medium">{selected.size} selected</span>
+          <Button size="sm" onClick={() => setApproveIds([...selected])}>Approve selected</Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
+        </div>
+      )}
       {list.error && <Alert>{list.error}</Alert>}
       {list.loading && !list.data ? (
         <Spinner />
@@ -354,6 +380,17 @@ export function OrdersPage() {
           <table className="w-full min-w-[960px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
+                {canApprove && (
+                  <th className="w-8 px-3 py-2">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all pending orders on this page"
+                      disabled={!pageSelectable.length}
+                      checked={pageSelectable.length > 0 && pageSelectable.every((o) => selected.has(o.id))}
+                      onChange={(e) => setSelected((s) => { const n = new Set(s); for (const o of pageSelectable) { if (e.target.checked) n.add(o.id); else n.delete(o.id); } return n; })}
+                    />
+                  </th>
+                )}
                 <th className="px-3 py-2">Channel</th>
                 <th className="px-3 py-2">Order</th>
                 <th className="px-3 py-2">Dispatch by</th>
@@ -365,7 +402,12 @@ export function OrdersPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {list.data.orders.map((o) => (
-                <tr key={o.id} className="align-top hover:bg-slate-50">
+                <tr key={o.id} className={cx('align-top hover:bg-slate-50', selected.has(o.id) && 'bg-brand-50')}>
+                  {canApprove && (
+                    <td className="px-3 py-2">
+                      {selectable(o) && <input type="checkbox" aria-label={`Select ${o.channel_order_id}`} checked={selected.has(o.id)} onChange={() => toggle(o.id)} />}
+                    </td>
+                  )}
                   <td className="px-3 py-2">
                     <PlatformBadge platform={o.platform} />
                     <div className="mt-0.5 text-xs text-slate-500">{o.account_name}</div>
@@ -401,8 +443,9 @@ export function OrdersPage() {
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{fmtRupees(o.total_paise)}</td>
                   <td className="px-3 py-2">
-                    <StatusBadge status={o.status} />
+                    <StatusBadge status={o.status} fulfillment={o.fulfillment_type} />
                     {o.channel_status && <div className="mt-0.5 max-w-[12rem] truncate text-xs text-slate-400" title={o.channel_status}>{o.channel_status}</div>}
+                    {o.status === 'ON_HOLD' && o.hold_reasons.map((r) => <div key={r} className="mt-0.5 max-w-[14rem] text-xs text-amber-700">{r}</div>)}
                   </td>
                 </tr>
               ))}
@@ -421,6 +464,13 @@ export function OrdersPage() {
       ) : null}
 
       <MapSkuModal target={mapTarget} onClose={() => setMapTarget(null)} onDone={(t) => (setMapTarget(null), setMsg({ kind: 'success', text: t }), reloadAll())} />
+      {approveIds && (
+        <ApproveModal
+          orderIds={approveIds}
+          onClose={() => setApproveIds(null)}
+          onDone={(t) => (setApproveIds(null), setSelected(new Set()), setMsg({ kind: 'success', text: t }), reloadAll())}
+        />
+      )}
     </div>
   );
 }
@@ -442,10 +492,23 @@ function QuickFilter({ tone, active, onClick, children }: { tone: 'red' | 'amber
 
 // ───────────────────────── Order detail ─────────────────────────
 
+interface AmazonView {
+  summary: { purchaseDate: string | null; shipBy: string | null; deliverBy: string | null; serviceLevel: string | null; fulfilledBy: string | null; salesChannel: string | null; paymentMethod: string | null };
+  items: Record<string, { asin: string | null; condition: string | null; unitPricePaise: number | null; subtotalPaise: number | null; taxPaise: number | null; totalPaise: number | null; qtyOrdered: number; qtyFulfilled: number; status: string }>;
+  packages: { ref: string | null; carrier: string | null; service: string | null; tracking: string | null; shipTime: string | null; status: string | null; detailedStatus: string | null; items: { orderItemId: string; qty: number }[] }[];
+  hasPackageData: boolean;
+  proceeds: { itemsPaise: number | null; taxPaise: number | null; grandPaise: number | null; other: { type: string; paise: number }[] };
+}
+
+function Money({ k, v }: { k: string; v: number }) {
+  return <div className="flex justify-between gap-4"><dt className="text-slate-500">{k}</dt><dd className="tabular-nums">{fmtRupees(v)}</dd></div>;
+}
+
 interface OrderDetail {
   order: OrderRow & { panel_url: string | null; dry_run: number; ship_address: Record<string, string> | null; buyer_phone: string | null; created_at: string; updated_at: string; delivered_at: string | null; pii_purged_at: string | null };
   items: { id: number; channel_item_id: string; channel_sku: string; master_sku: string | null; master_name: string | null; is_kit: number | null; qty: number; units: number; unit_price_paise: number; tax_paise: number; status: string | null; title: string | null; suggestion: string | null; components: { sku: string; qty: number }[] }[];
   shipments: { id: number; channel_shipment_id: string | null; status: string; awb: string | null }[];
+  amazon: AmazonView | null;
   events: { id: number; source: string; old_status: string | null; new_status: string | null; details: { channelStatus?: string; created?: boolean } | null; created_at: string }[];
   raw?: unknown;
 }
@@ -457,7 +520,33 @@ export function OrderDetailPage() {
   const [mapTarget, setMapTarget] = useState<{ accountId: number; accountName: string; channelSku: string; suggestion?: string | null } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [showRaw, setShowRaw] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshErr, setRefreshErr] = useState<string | null>(null);
+  const [autoTried, setAutoTried] = useState(false);
   const counts = useApi<Counts>('/api/orders/counts');
+  const az = data?.amazon ?? null;
+  async function refresh() {
+    setRefreshing(true);
+    setRefreshErr(null);
+    try {
+      const r = await api<{ ok: boolean; error?: string }>(`/api/orders/${id}/refresh`, { body: {} });
+      if (!r.ok) setRefreshErr(r.error ?? 'Refresh failed');
+      await reload();
+    } catch (e) {
+      setRefreshErr((e as Error).message);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  // Orders stored before package details were requested: load them once when the page opens.
+  const needsPackages = !!az && !az.hasPackageData && data?.order.fulfillment_type !== 'AMAZON_FBA';
+  useEffect(() => {
+    if (needsPackages && !autoTried) {
+      setAutoTried(true);
+      void refresh();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsPackages, autoTried]);
   if (loading && !data) return <Spinner />;
   if (error) return <Alert>{error}</Alert>;
   if (!data) return null;
@@ -473,44 +562,63 @@ export function OrderDetailPage() {
         subtitle={<span className="flex flex-wrap items-center gap-2"><PlatformBadge platform={o.platform} /> {o.account_name} · ordered {fmtDateTime(o.order_date)}</span>}
         actions={
           <>
-            <StatusBadge status={o.status} />
+            <StatusBadge status={o.status} fulfillment={o.fulfillment_type} />
+            {o.platform === 'amazon' && <Button size="sm" variant="secondary" busy={refreshing} onClick={() => void refresh()}>Refresh from Amazon</Button>}
             {link && <a href={link} target="_blank" rel="noreferrer" className="text-sm text-brand-700 hover:underline">Open in seller panel ↗</a>}
           </>
         }
       />
       {msg && <Alert kind="success">{msg}</Alert>}
+      {refreshErr && <Alert>Could not refresh from Amazon: {refreshErr}</Alert>}
       {unmapped > 0 && <Alert>{unmapped} item(s) have a channel SKU that is not mapped to a master SKU. This order is blocked from approval until it is mapped.</Alert>}
+      <OrderApprovalCard order={{ id: o.id, status: o.status, fulfillment_type: o.fulfillment_type, hold_reasons: o.hold_reasons ?? [] }} onChanged={() => void reload()} />
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Order" className="lg:col-span-1">
-          <dl className="space-y-2 text-sm">
+        <Card title="Order summary" className="lg:col-span-2">
+          <dl className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
+            <Row k="Ship by"><DueCell iso={o.dispatch_by} status={o.status} fulfillment={o.fulfillment_type} soonHours={counts.data?.dueSoonHours ?? 4} /> <span className="text-xs text-slate-400">{fmtDateTime(o.dispatch_by)}</span></Row>
+            {az?.summary.deliverBy && <Row k="Deliver by">{fmtDateTime(az.summary.deliverBy)}</Row>}
+            <Row k="Purchase date">{fmtDateTime(az?.summary.purchaseDate ?? o.order_date)}</Row>
+            {az?.summary.serviceLevel && <Row k="Shipping service">{az.summary.serviceLevel}</Row>}
+            <Row k="Fulfilment">{FULFILLMENT_LABEL[o.fulfillment_type ?? ''] ?? o.fulfillment_type ?? '—'}{az?.summary.fulfilledBy && <span className="text-slate-500"> · {az.summary.fulfilledBy}</span>}{o.fulfillment_type === 'AMAZON_FBA' && <span className="text-xs text-slate-500"> (Amazon ships it, read-only)</span>}</Row>
+            {az?.summary.salesChannel && <Row k="Sales channel">{az.summary.salesChannel}</Row>}
+            <Row k="Payment">{o.payment_mode ?? 'not reported by the channel'}{az?.summary.paymentMethod && <span className="text-slate-500"> · {az.summary.paymentMethod}</span>}</Row>
             <Row k="Channel status">{o.channel_status ?? '—'}</Row>
-            <Row k="Dispatch by"><DueCell iso={o.dispatch_by} status={o.status} fulfillment={o.fulfillment_type} soonHours={counts.data?.dueSoonHours ?? 4} /> <span className="text-xs text-slate-400">{fmtDateTime(o.dispatch_by)}</span></Row>
-            <Row k="Fulfilment">{FULFILLMENT_LABEL[o.fulfillment_type ?? ''] ?? o.fulfillment_type ?? '—'}{o.fulfillment_type === 'AMAZON_FBA' && <span className="text-xs text-slate-500"> (Amazon ships it, read-only)</span>}</Row>
-            <Row k="Payment">{o.payment_mode ?? 'not reported by the channel'}</Row>
-            <Row k="Order total">{fmtRupees(o.total_paise)}</Row>
             {data.shipments.length > 0 && <Row k="Shipments">{data.shipments.map((s) => <div key={s.id}><code className="text-xs">{s.channel_shipment_id}</code> <Badge>{s.status}</Badge></div>)}</Row>}
             <Row k="Last synced">{fmtDateTime(o.updated_at)}</Row>
           </dl>
         </Card>
-        <Card title="Ship to" className="lg:col-span-1">
+        <Card title="Sales proceeds">
+          <dl className="space-y-1.5 text-sm">
+            {az?.proceeds.itemsPaise != null && <Money k="Items total" v={az.proceeds.itemsPaise} />}
+            {az?.proceeds.taxPaise != null && <Money k="Tax total" v={az.proceeds.taxPaise} />}
+            {az?.proceeds.other.map((x) => <Money key={x.type} k={x.type} v={x.paise} />)}
+            <div className="flex justify-between border-t pt-1.5 font-semibold"><dt>Grand total</dt><dd className="tabular-nums">{fmtRupees(az?.proceeds.grandPaise ?? o.total_paise)}</dd></div>
+          </dl>
+        </Card>
+        <Card title="Ship to">
           {o.pii_purged_at ? (
             <p className="text-sm text-slate-500">Buyer details deleted on {fmtDateTime(o.pii_purged_at)} (retention policy).</p>
-          ) : o.ship_address || o.buyer_name ? (
+          ) : o.buyer_name || o.ship_address?.line1 || o.ship_address?.name ? (
             <address className="space-y-0.5 text-sm not-italic">
               <div className="font-medium">{o.buyer_name ?? o.ship_address?.name}</div>
               {['line1', 'line2', 'line3', 'landmark'].map((k) => o.ship_address?.[k] && <div key={k}>{o.ship_address[k]}</div>)}
               <div>{[o.ship_address?.city, o.ship_state, o.ship_pincode].filter(Boolean).join(', ')}</div>
-              {(o.buyer_phone || o.ship_address?.phone) && <div className="text-slate-500">{o.buyer_phone ?? o.ship_address?.phone}</div>}
+              {(o.buyer_phone || o.ship_address?.phone) && <div className="text-slate-500">Phone: {o.buyer_phone ?? o.ship_address?.phone}</div>}
             </address>
           ) : (
-            <p className="text-sm text-slate-500">
-              {o.ship_state || o.ship_pincode ? `${o.ship_state ?? ''} ${o.ship_pincode ?? ''}` : 'No buyer details from the channel.'}
-              {o.platform === 'amazon' && ' Amazon only shares buyer name and address once the PII role is granted and “Buyer name/address access” is ticked on the account.'}
-            </p>
+            <div className="space-y-1 text-sm">
+              <div className="font-medium">{[o.ship_address?.city, o.ship_state, o.ship_pincode].filter(Boolean).join(', ') || 'No buyer details from the channel.'}</div>
+              {o.platform === 'amazon' && (
+                <p className="text-xs text-slate-500">
+                  Buyer name, full address and phone are shared by Amazon only to apps with the <b>Direct-to-Consumer Shipping</b> role (restricted). Once Amazon grants it, tick
+                  “Buyer name/address access” on the account and they appear here.
+                </p>
+              )}
+            </div>
           )}
         </Card>
-        <Card title="History" className="lg:col-span-1">
-          <ul className="space-y-2 text-sm">
+        <Card title="History" className="lg:col-span-2">
+          <ul className="max-h-56 space-y-2 overflow-y-auto text-sm">
             {data.events.map((e) => (
               <li key={e.id}>
                 <div className="text-xs text-slate-400">{fmtDateTime(e.created_at)} · {e.source}</div>
@@ -520,55 +628,107 @@ export function OrderDetailPage() {
           </ul>
         </Card>
       </div>
-      <Card title="Items">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead className="text-left text-xs uppercase text-slate-500">
+      <Card title="Order contents">
+        <div className="-mx-4 overflow-x-auto">
+          <table className="w-full min-w-[860px] text-sm">
+            <thead className="border-b text-left text-xs uppercase text-slate-500">
               <tr>
-                <th className="py-1 pr-3">Channel SKU</th>
-                <th className="py-1 pr-3">Master SKU</th>
-                <th className="py-1 pr-3 text-right">Qty</th>
-                <th className="py-1 pr-3 text-right">Unit price</th>
-                <th className="py-1 pr-3 text-right">Tax</th>
-                <th className="py-1 pr-3">Status</th>
+                <th className="px-4 py-2">Status</th>
+                <th className="px-2 py-2">Product</th>
+                <th className="px-2 py-2">More information</th>
+                <th className="px-2 py-2 text-right">Qty</th>
+                <th className="px-2 py-2 text-right">Unit price</th>
+                <th className="px-4 py-2 text-right">Proceeds</th>
               </tr>
             </thead>
             <tbody className="divide-y">
-              {data.items.map((it) => (
-                <tr key={it.id} className="align-top">
-                  <td className="py-2 pr-3">
-                    <code className="text-xs">{it.channel_sku}</code>
-                    {it.title && <div className="text-xs text-slate-500">{it.title}</div>}
-                  </td>
-                  <td className="py-2 pr-3">
-                    {it.master_sku ? (
-                      <>
-                        <Link className="font-medium text-brand-800 hover:underline" to={`/catalog/sku?sku=${encodeURIComponent(it.master_sku)}`}>{it.master_sku}</Link>
-                        <div className="text-xs text-slate-500">{it.master_name}</div>
-                        {it.is_kit ? <div className="text-xs text-slate-500">Kit: {it.components.map((k) => `${k.sku} ×${k.qty}`).join(' + ')}</div> : null}
-                        {it.units > 1 && <div className="text-xs text-slate-500">{it.units} units per listing</div>}
-                      </>
-                    ) : (
-                      <span className="flex flex-wrap items-center gap-1">
-                        <Badge color="red">SKU not mapped</Badge>
-                        {can('catalog.edit') && (
-                          <Button size="sm" variant="secondary" onClick={() => setMapTarget({ accountId: o.channel_account_id, accountName: o.account_name, channelSku: it.channel_sku, suggestion: it.suggestion })}>
-                            {it.suggestion ? `Map (suggested: ${it.suggestion})` : 'Map'}
-                          </Button>
+              {data.items.map((it) => {
+                const ai = az?.items[it.channel_item_id];
+                const st = ai?.status ?? it.status ?? '—';
+                return (
+                  <tr key={it.id} className="align-top">
+                    <td className="px-4 py-2"><Badge color={st === 'Sent' ? 'green' : st === 'Cancelled' ? 'slate' : st === 'Unshipped' ? 'amber' : 'blue'}>{st}</Badge></td>
+                    <td className="max-w-md px-2 py-2">
+                      {it.title ? (ai?.asin ? <a href={`https://www.amazon.in/dp/${ai.asin}`} target="_blank" rel="noreferrer" className="text-brand-700 hover:underline">{it.title}</a> : <div>{it.title}</div>) : null}
+                      {ai?.asin && <div className="text-xs">ASIN: <b>{ai.asin}</b></div>}
+                      <div className="text-xs">SKU: <code>{it.channel_sku}</code></div>
+                      <div className="mt-1 text-xs">
+                        {it.master_sku ? (
+                          <>
+                            Master SKU: <Link className="font-medium text-brand-800 hover:underline" to={`/catalog/sku?sku=${encodeURIComponent(it.master_sku)}`}>{it.master_sku}</Link>
+                            {it.master_name && <span className="text-slate-500"> · {it.master_name}</span>}
+                            {it.is_kit ? <div className="text-slate-500">Kit: {it.components.map((k) => `${k.sku} ×${k.qty}`).join(' + ')}</div> : null}
+                            {it.units > 1 && <div className="text-slate-500">{it.units} units per listing</div>}
+                          </>
+                        ) : (
+                          <span className="flex flex-wrap items-center gap-1">
+                            <Badge color="red">SKU not mapped</Badge>
+                            {can('catalog.edit') && (
+                              <Button size="sm" variant="secondary" onClick={() => setMapTarget({ accountId: o.channel_account_id, accountName: o.account_name, channelSku: it.channel_sku, suggestion: it.suggestion })}>
+                                {it.suggestion ? `Map (suggested: ${it.suggestion})` : 'Map'}
+                              </Button>
+                            )}
+                          </span>
                         )}
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{it.qty}{it.units > 1 && <span className="text-xs text-slate-500"> (= {it.qty * it.units})</span>}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{fmtRupees(it.unit_price_paise)}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{it.tax_paise ? fmtRupees(it.tax_paise) : '—'}</td>
-                  <td className="py-2 pr-3 text-xs">{it.status ?? '—'}</td>
-                </tr>
-              ))}
+                      </div>
+                    </td>
+                    <td className="px-2 py-2 text-xs">
+                      {ai?.condition && <div>Condition: {ai.condition}</div>}
+                      <div>Order item ID: {it.channel_item_id}</div>
+                      {ai && ai.qtyFulfilled > 0 && ai.qtyFulfilled < ai.qtyOrdered && <div className="text-slate-500">{ai.qtyFulfilled} of {ai.qtyOrdered} sent</div>}
+                    </td>
+                    <td className="px-2 py-2 text-right tabular-nums">{it.qty}{it.units > 1 && <span className="text-xs text-slate-500"> (= {it.qty * it.units})</span>}</td>
+                    <td className="px-2 py-2 text-right tabular-nums">{fmtRupees(ai?.unitPricePaise ?? it.unit_price_paise)}</td>
+                    <td className="px-4 py-2">
+                      <dl className="ml-auto w-48 space-y-0.5 text-xs">
+                        {ai?.subtotalPaise != null && <Money k="Item subtotal" v={ai.subtotalPaise} />}
+                        <Money k="Tax" v={ai?.taxPaise ?? it.tax_paise} />
+                        {ai?.totalPaise != null && <div className="flex justify-between font-semibold"><dt>Item total</dt><dd className="tabular-nums">{fmtRupees(ai.totalPaise)}</dd></div>}
+                      </dl>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </Card>
+      {az && o.fulfillment_type !== 'AMAZON_FBA' && (
+        <Card title="Packages">
+          {!az.hasPackageData ? (
+            <p className="text-sm text-slate-500">{refreshing ? 'Loading package and tracking details from Amazon…' : 'Package details were not loaded for this order yet. Press “Refresh from Amazon”.'}</p>
+          ) : !az.packages.length ? (
+            <p className="text-sm text-slate-500">No package yet: the order has not been shipped.</p>
+          ) : (
+            <div className="space-y-3">
+              {az.packages.map((p, n) => (
+                <div key={p.ref ?? n} className="rounded-lg border border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-3 py-2 text-sm">
+                    <span className="font-medium">Package {n + 1}</span>
+                    {p.status && <Badge color={p.status === 'Delivered' ? 'green' : p.status === 'Cancelled' || p.status === 'Undeliverable' ? 'red' : 'blue'}>{p.status}{p.detailedStatus && p.detailedStatus !== p.status ? ` · ${p.detailedStatus}` : ''}</Badge>}
+                  </div>
+                  <dl className="grid gap-x-8 gap-y-1.5 px-3 py-2 text-sm sm:grid-cols-2">
+                    <Row k="Ship date">{p.shipTime ? fmtDateTime(p.shipTime) : '—'}</Row>
+                    <Row k="Tracking ID">{p.tracking ? <span className="flex items-center gap-2"><code>{p.tracking}</code><button type="button" className="text-xs text-brand-700 underline" onClick={() => void navigator.clipboard?.writeText(p.tracking ?? '')}>Copy</button></span> : '—'}</Row>
+                    <Row k="Carrier">{p.carrier ?? '—'}</Row>
+                    <Row k="Shipping service">{p.service ?? '—'}</Row>
+                  </dl>
+                  {p.items.length > 0 && (
+                    <ul className="border-t px-3 py-2 text-xs text-slate-600">
+                      {p.items.map((pi) => {
+                        const it = data.items.find((x) => x.channel_item_id === pi.orderItemId);
+                        return <li key={pi.orderItemId}>{pi.qty} × {it?.title ?? it?.channel_sku ?? pi.orderItemId}</li>;
+                      })}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+      <OrderReturnsCard orderId={o.id} />
+      <OrderIssuesCard order={{ id: o.id, channel_order_id: o.channel_order_id, platform: o.platform }} />
       {data.raw !== undefined && (
         <Card title="Raw channel payload" actions={<Button size="sm" variant="ghost" onClick={() => setShowRaw(!showRaw)}>{showRaw ? 'Hide' : 'Show'}</Button>}>
           {showRaw ? <pre className="max-h-96 overflow-auto rounded bg-slate-900 p-3 text-xs text-slate-100">{JSON.stringify(data.raw, null, 2)}</pre> : <p className="text-sm text-slate-500">Exactly what the channel returned, kept for troubleshooting.</p>}

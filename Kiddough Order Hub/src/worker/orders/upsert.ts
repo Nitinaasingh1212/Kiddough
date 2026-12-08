@@ -140,6 +140,14 @@ async function upsertChunk(db: D1Database, accountId: number, orders: Normalized
   await runBatches(db, stmts, 100);
 }
 
+/** Fill every still-unmapped order item from the channel listing mappings (after a bulk mapping import). */
+export async function applyAllMappingsToOrders(db: D1Database): Promise<number> {
+  const match = `FROM channel_listings l JOIN orders o ON o.channel_account_id = l.channel_account_id
+                 WHERE o.id = order_items.order_id AND l.channel_sku = order_items.channel_sku AND l.master_sku IS NOT NULL`;
+  const r = await db.prepare(`UPDATE order_items SET master_sku = (SELECT l.master_sku ${match} LIMIT 1) WHERE master_sku IS NULL AND EXISTS (SELECT 1 ${match})`).run();
+  return r.meta.changes ?? 0;
+}
+
 /** Apply a (new) channel listing mapping to order items that are still unmapped. */
 export async function applyMappingToOrders(db: D1Database, accountId: number, channelSku: string, masterSku: string): Promise<number> {
   const r = await db

@@ -3,10 +3,15 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { can, requirePerm } from '../auth';
-import { audit, auditStmt, badRequest, forbidden, intParam, notFound, nowIso, parseJson, readBody } from '../lib/util';
+import { audit, auditStmt, badRequest, forbidden, intParam, istDayStart, notFound, nowIso, parseJson, readBody } from '../lib/util';
 import { OPEN_STATUSES } from '../orders/status';
 import { syncAccount, syncAllAccounts, syncSkipReason } from '../orders/sync';
 import { applyMappingToOrders } from '../orders/upsert';
+import { approveOrders, changeOrderState, MAX_APPROVE, precheckOrders } from '../orders/approve';
+import { amazonOrderView } from '../orders/view';
+import { getAmazonOrder } from '../integrations/amazon';
+import type { AccountRow } from '../integrations/health';
+import { upsertOrders } from '../orders/upsert';
 import { getSetting } from './settings';
 
 export const orderRoutes = new Hono<AppEnv>();
@@ -24,6 +29,8 @@ export const ORDER_TABS: Record<string, string[]> = {
 };
 const ALL_STATUSES = Object.values(ORDER_TABS).flat();
 const FBA = 'AMAZON_FBA';
+/** Work tabs (our warehouse): FBA orders never show here — Amazon packs and ships them. They get their own "FBA" tab. */
+const WORK_TABS = ['pending', 'on_hold', 'in_progress', 'error'];
 const ph = (n: number) => Array(n).fill('?').join(',');
 
 orderRoutes.get('/', async (c) => {
@@ -32,11 +39,15 @@ orderRoutes.get('/', async (c) => {
   const args: unknown[] = [];
   const now = nowIso();
 
-  if (q.tab && q.tab !== 'all') {
+  if (q.tab === 'fba') {
+    where.push(`o.status IN (${ph(OPEN_STATUSES.length)}) AND o.fulfillment_type = ?`);
+    args.push(...OPEN_STATUSES, FBA);
+  } else if (q.tab && q.tab !== 'all') {
     const st = ORDER_TABS[q.tab];
     if (!st) throw badRequest('Unknown tab');
     where.push(`o.status IN (${ph(st.length)})`);
     args.push(...st);
+    if (WORK_TABS.includes(q.tab)) (where.push('o.fulfillment_type IS NOT ?'), args.push(FBA));
   }
   if (q.status) {
     const st = q.status.split(',').filter((s) => ALL_STATUSES.includes(s));
@@ -46,7 +57,16 @@ orderRoutes.get('/', async (c) => {
   if (q.platform) (where.push('ca.platform = ?'), args.push(q.platform));
   if (q.payment === 'COD' || q.payment === 'PREPAID') (where.push('o.payment_mode = ?'), args.push(q.payment));
   if (q.fulfillment) (where.push('o.fulfillment_type = ?'), args.push(q.fulfillment));
+  // Seller-Central-style stages (Home dashboard): payment pending at the channel vs ready to ship.
+  if (q.stage === 'pending' || q.stage === 'unshipped') {
+    where.push(`o.status IN (${ph(OPEN_STATUSES.length)}) AND ${q.stage === 'pending' ? "o.channel_status = 'PENDING'" : "COALESCE(o.channel_status, '') <> 'PENDING'"}`);
+    args.push(...OPEN_STATUSES);
+  }
   if (q.unmapped === '1') where.push('EXISTS (SELECT 1 FROM order_items x WHERE x.order_id = o.id AND x.master_sku IS NULL)');
+  if (q.due === 'today' || q.due === 'tomorrow') {
+    where.push(`o.status IN (${ph(OPEN_STATUSES.length)}) AND o.dispatch_by IS NOT NULL AND o.dispatch_by >= ? AND o.dispatch_by < ?`);
+    args.push(...OPEN_STATUSES, q.due === 'today' ? now : istDayStart(1), istDayStart(q.due === 'today' ? 1 : 2));
+  }
   if (q.due === 'overdue' || q.due === 'soon') {
     where.push(`o.status IN (${ph(OPEN_STATUSES.length)}) AND o.fulfillment_type IS NOT ? AND o.dispatch_by IS NOT NULL`);
     args.push(...OPEN_STATUSES, FBA);
@@ -81,7 +101,7 @@ orderRoutes.get('/', async (c) => {
                  FROM order_items x WHERE x.order_id = o.id) AS items_json,
               (SELECT group_concat(s.channel_shipment_id) FROM shipments s WHERE s.order_id = o.id) AS shipment_ids
          FROM orders o LEFT JOIN channel_accounts ca ON ca.id = o.channel_account_id
-         ${whereSql} ORDER BY ${sort} LIMIT ? OFFSET ?`,
+         ${whereSql} ORDER BY ${sort}, o.id LIMIT ? OFFSET ?`,
     ).bind(...args, limit, offset),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM orders o LEFT JOIN channel_accounts ca ON ca.id = o.channel_account_id ${whereSql}`).bind(...args),
   ]);
@@ -98,19 +118,21 @@ orderRoutes.get('/counts', async (c) => {
   const h = await getSetting<number>(c.env.DB, 'ops.due_soon_hours');
   const soon = new Date(Date.now() + h * 3_600_000).toISOString();
   const [byStatus, sla, unmapped, accounts] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT status, COUNT(*) AS n FROM orders GROUP BY status'),
+    c.env.DB.prepare('SELECT status, fulfillment_type IS NOT NULL AND fulfillment_type = ? AS fba, COUNT(*) AS n FROM orders GROUP BY status, fba').bind(FBA),
     c.env.DB.prepare(
       `SELECT SUM(CASE WHEN dispatch_by < ? THEN 1 ELSE 0 END) AS overdue, SUM(CASE WHEN dispatch_by >= ? AND dispatch_by < ? THEN 1 ELSE 0 END) AS due_soon
          FROM orders WHERE status IN (${ph(OPEN_STATUSES.length)}) AND fulfillment_type IS NOT ? AND dispatch_by IS NOT NULL`,
     ).bind(now, now, soon, ...OPEN_STATUSES, FBA),
     c.env.DB.prepare(
-      `SELECT COUNT(DISTINCT o.id) AS orders FROM orders o JOIN order_items x ON x.order_id = o.id WHERE x.master_sku IS NULL AND o.status IN (${ph(OPEN_STATUSES.length)})`,
-    ).bind(...OPEN_STATUSES),
+      `SELECT COUNT(DISTINCT o.id) AS orders FROM orders o JOIN order_items x ON x.order_id = o.id WHERE x.master_sku IS NULL AND o.status IN (${ph(OPEN_STATUSES.length)}) AND o.fulfillment_type IS NOT ?`,
+    ).bind(...OPEN_STATUSES, FBA),
     c.env.DB.prepare('SELECT id, platform, display_name, tier, enabled, dry_run, last_sync_at, last_sync_status FROM channel_accounts ORDER BY platform, display_name'),
   ]);
-  const status = Object.fromEntries((byStatus.results as { status: string; n: number }[]).map((r) => [r.status, r.n]));
-  const tabs: Record<string, number> = { all: Object.values(status).reduce((a, b) => a + b, 0) };
-  for (const [tab, st] of Object.entries(ORDER_TABS)) tabs[tab] = st.reduce((a, s) => a + (status[s] ?? 0), 0);
+  const rowsBy = (byStatus.results as { status: string; fba: number | string | null; n: number | string }[]).map((r) => ({ status: r.status, fba: Number(r.fba) === 1, n: Number(r.n) }));
+  const count = (st: string[], fba?: boolean) => rowsBy.filter((r) => st.includes(r.status) && (fba === undefined || r.fba === fba)).reduce((a, r) => a + r.n, 0);
+  const tabs: Record<string, number> = { all: rowsBy.reduce((a, r) => a + r.n, 0) };
+  for (const [tab, st] of Object.entries(ORDER_TABS)) tabs[tab] = count(st, WORK_TABS.includes(tab) ? false : undefined);
+  tabs.fba = count(OPEN_STATUSES, true);
   const s = sla.results[0] as { overdue: number | null; due_soon: number | null };
   return c.json({
     tabs,
@@ -197,6 +219,35 @@ orderRoutes.post('/map-sku', requirePerm('catalog.edit'), async (c) => {
   return c.json({ results, ok: results.every((r) => r.ok) });
 });
 
+// ── Approval desk (SPEC 6.4–6.7). Changes Order Hub only; nothing is sent to a marketplace. ──
+const idList = (v: unknown) => {
+  const ids = Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  if (!ids.length) throw badRequest('Select at least one order');
+  if (ids.length > MAX_APPROVE) throw badRequest(`At most ${MAX_APPROVE} orders at a time`);
+  return ids;
+};
+orderRoutes.post('/approve/precheck', requirePerm('orders.approve'), async (c) => {
+  const b = await readBody<{ orderIds?: unknown }>(c);
+  const results = await precheckOrders(c.env.DB, idList(b.orderIds));
+  const n = (o: string) => results.filter((r) => r.outcome === o).length;
+  return c.json({ results, summary: { approve: n('approve'), hold: n('hold'), skip: n('skip') } });
+});
+orderRoutes.post('/approve', requirePerm('orders.approve'), async (c) => {
+  const b = await readBody<{ orderIds?: unknown }>(c);
+  return c.json(await approveOrders(c.env.DB, c.get('user').id, idList(b.orderIds)));
+});
+orderRoutes.post('/:id{[0-9]+}/:action{hold|release|unapprove}', async (c) => {
+  const user = c.get('user');
+  const action = c.req.param('action') as 'hold' | 'release' | 'unapprove';
+  if (!can(user, action === 'unapprove' ? 'orders.approve' : 'orders.hold')) throw forbidden('You do not have permission for this');
+  const b = await readBody<{ note?: string }>(c).catch(() => ({}) as { note?: string });
+  const note = String(b.note ?? '').trim().slice(0, 500);
+  if (action !== 'unapprove' && !note) throw badRequest(action === 'hold' ? 'Give a reason for the hold' : 'Add a note: why is the hold released?');
+  const r = await changeOrderState(c.env.DB, user.id, Number(c.req.param('id')), action, note);
+  if (!r.ok) throw badRequest(r.error ?? 'Not possible');
+  return c.json(r);
+});
+
 /** Manual "Sync now" for one account or all. Read-only towards the channel. */
 orderRoutes.post('/sync', async (c) => {
   const user = c.get('user');
@@ -248,6 +299,23 @@ orderRoutes.get('/:id{[0-9]+}', async (c) => {
     })),
     shipments: shipments.results,
     events: (events.results as Record<string, unknown>[]).map(({ details_json, ...e }) => ({ ...e, details: parseJson(details_json as string, null) })),
+    amazon: rest.platform === 'amazon' ? amazonOrderView(raw) : null,
     raw: can(c.get('user'), 'integrations.view') ? raw : undefined,
   });
+});
+
+/** Re-read one order from the channel (read-only) and store it: fresh status, packages and tracking. */
+orderRoutes.post('/:id{[0-9]+}/refresh', async (c) => {
+  const id = Number(c.req.param('id'));
+  const o = await c.env.DB.prepare('SELECT channel_order_id, channel_account_id FROM orders WHERE id = ?').bind(id).first<{ channel_order_id: string; channel_account_id: number }>();
+  if (!o) throw notFound('Order not found');
+  const account = await c.env.DB.prepare('SELECT id, platform, tier, display_name, enabled, settings_json FROM channel_accounts WHERE id = ?').bind(o.channel_account_id).first<AccountRow>();
+  if (!account || account.platform !== 'amazon' || account.tier !== 'api') throw badRequest('Refresh is available for Amazon API orders');
+  try {
+    const fresh = await getAmazonOrder(c.env, account, o.channel_order_id);
+    const stats = await upsertOrders(c.env.DB, account.id, [fresh], 'poll');
+    return c.json({ ok: true, statusChanged: stats.statusChanged });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message.slice(0, 500) }, 502);
+  }
 });

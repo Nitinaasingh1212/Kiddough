@@ -18,6 +18,10 @@ export interface Env {
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   CF_WORKER_NAME?: string;
+  /** Google Sheet web app (Apps Script, ends in /exec) that receives the FBA inventory report. Optional. */
+  SHEET_URL?: string;
+  /** The TOKEN script property of that sheet's Apps Script (same as the reorder desk's SHEET_TOKEN). Secret. */
+  SHEET_TOKEN?: string;
   /** Channel credentials as Worker secrets: CH_<accountId>_<KEY>. Read via getCredentials(), never iterated or returned. */
   [key: string]: unknown;
 }
