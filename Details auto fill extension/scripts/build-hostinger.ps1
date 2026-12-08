@@ -19,6 +19,7 @@ param(
   [string]$DbName = 'YOUR_HOSTINGER_DB_NAME',
   [string]$DbUser = 'YOUR_HOSTINGER_DB_USER',
   [string]$DbPass = 'YOUR_HOSTINGER_DB_PASSWORD',
+  [string]$Token = '',                                # reuse an existing API token (default: generate a new one)
   [switch]$KeepLocalhost                              # keep 127.0.0.1/localhost dev permissions in the extension
 )
 
@@ -63,10 +64,13 @@ New-Item -ItemType Directory -Force $app | Out-Null
 
 foreach ($f in @(
     'server.js',
-    'backend\node-mysql\sync-handler.js',
-    'extension\core\constants.js',
-    'extension\core\security.js'
+    'backend\node-mysql\sync-handler.js'
   )) { Copy-Into $f $app }
+# web dashboard served by server.js (core\ is also required by sync-handler.js)
+New-Item -ItemType Directory -Force (Join-Path $app 'extension') | Out-Null
+foreach ($d in 'dashboard', 'core', 'assets') {
+  Copy-Item (Join-Path $root "extension\$d") (Join-Path $app "extension\$d") -Recurse
+}
 
 $rootPkg = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $mysqlVersion = $rootPkg.dependencies.mysql2
@@ -82,9 +86,13 @@ Write-Utf8 (Join-Path $app 'package.json') @"
 }
 "@
 
-$bytes = New-Object byte[] 32
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+if ($Token) {
+  $token = $Token.Trim()
+} else {
+  $bytes = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+}
 
 $envText = @"
 NODE_ENV=production
@@ -120,7 +128,8 @@ $null = ($manifest | ConvertFrom-Json)   # still valid JSON?
 $constPath = Join-Path $extOut 'core\constants.js'
 $const = [IO.File]::ReadAllText($constPath, $utf8)
 $const = $const -replace "const DEFAULT_DATABASE_API_URL = '[^']*';", "const DEFAULT_DATABASE_API_URL = '$apiUrl';"
-$const = $const -replace "const DEFAULT_DATABASE_API_TOKEN = '[^']*';", "const DEFAULT_DATABASE_API_TOKEN = '$token';"   # the extension syncs with no setup
+# zero-config extension: it syncs with the built-in token (the website asks for it instead)
+$const = $const -replace "const DEFAULT_DATABASE_API_TOKEN = '[^']*';", "const DEFAULT_DATABASE_API_TOKEN = '$token';"
 Write-Utf8 $constPath $const
 
 New-Zip $extOut (Join-Path $dist 'smartfill-extension.zip')
