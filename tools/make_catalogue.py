@@ -3,8 +3,8 @@ public/templates/, for the Build order screen (PO and suggested PI downloads), t
 Open orders, and the mail pipeline's PI reader.
 
     py tools/make_catalogue.py jenny "PI--fill in the sheet for new orders Final (2).xlsx"
-    py tools/make_catalogue.py sarah "Kiddough Order Hub/POCB 2026.xlsx"
-    py tools/make_catalogue.py may   "Kiddough Order Hub/PI-Month 27.xlsx"
+    py tools/make_catalogue.py sarah "order-hub/POCB 2026.xlsx"
+    py tools/make_catalogue.py may   "order-hub/PI-Month 27.xlsx"
 
 (A single path, with no supplier, means Jenny, as before.) Only that supplier's part of catalogue.js is
 rebuilt; the others are kept as they are.
