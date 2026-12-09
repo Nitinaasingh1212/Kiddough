@@ -5,8 +5,11 @@
                                             it would make, next to the row the team already made by hand
     py returns_sync.py --apply              sends them: each becomes a row at the top of the Return tab
 
-Only "Return authorisation notification" mails from Amazon. Refund, SAFE-T and courier mails make no rows.
+"Return authorisation notification" mails from Amazon each become a Return row. SAFE-T claim mails each become a
+row in the Safetyclaimfuture tab: one when the claim is filed and one for each status update (one a day per claim:
+Amazon sends some mails twice). Refund and courier mails make no rows.
 Each mail is sent once (table returns_sent in mail.db), and the sheet skips a mail it has logged already.
+New rows go at the top of the tab, under 5 empty rows the sheet keeps free.
 
 It starts from the day it was first run with --apply (kept in mail.db), so the returns the team has already
 logged by hand are not sent again. --since 2026-12-01 sends from an earlier day (the sheet still skips an order
@@ -131,11 +134,24 @@ def main():
             continue
         todo.append((m, payload(m, d)))
 
+    # SAFE-T claims: one row for the filing, one per day for its updates
+    claims = []
+    for m in db.execute("""SELECT * FROM mails WHERE return_status LIKE 'SAFE-T%' AND received >= ? ORDER BY received""", (since,)):
+        c = rules.claim_details(m["subject"], m["body"])
+        if not c:
+            continue
+        key = f"safet:{c['claim_id']}:filed" if c["kind"] == "filed" else f"safet:{c['claim_id']}:update:{(m['received'] or '')[:10]}"
+        if key in sent or any(k == key for k, _ in claims):
+            continue
+        claims.append((key, {"mailKey": key, "orderId": c["order_id"], "claimId": c["claim_id"], "kind": c["kind"],
+                             "date": (m["received"] or "")[:10], "reason": c["reason"], "issue": c["issue"]}))
+
     print(f"{'APPLY' if a.apply else 'DRY RUN (nothing written; add --apply)'}: return request mails from {since}: "
           f"{len(todo)} to send" + (f", {len(unread)} without an order ID" if unread else "") +
           (f" ({len(mails) - len(todo) - len(unread)} sent before)" if len(mails) - len(todo) - len(unread) else ""))
     for m in unread:
         print(f"  NO ORDER ID, left for the team: {m['received']}  {m['subject'][:90]}")
+    print(f"SAFE-T claim mails from {since}: {len(claims)} to send")
 
     if a.xlsx and not a.apply:
         same = 0
@@ -170,12 +186,31 @@ def main():
         db.commit()
         if out.get("added"):
             added += 1
-            print(f"  added (Return row 3{', orders row ' + str(out['ordersRow']) if out.get('ordersRow') else ', order not in orders tab'}): {line}")
+            print(f"  added (Return row {out.get('returnRow')}{', orders row ' + str(out['ordersRow']) if out.get('ordersRow') else ', order not in orders tab'}): {line}")
         else:
             skipped += 1
             print(f"  skipped ({out.get('why')}): {line}")
+    c_added = c_failed = 0
+    for key, p in claims:
+        line = f"{p['date']}  {p['orderId']}  SAFE-T claim {p['claimId']} {p['kind']}"
+        if not a.apply:
+            print("  would send: " + line)
+            continue
+        try:
+            out = call(cfg[0], dict(p, action="logClaim", token=cfg[1]))
+        except Exception as exc:
+            out = {"ok": False, "error": str(exc)}
+        if not out.get("ok"):
+            c_failed += 1
+            print(f"  NOT SENT ({out.get('error')}): {line}")
+            continue
+        result = "added" if out.get("added") else "skipped: " + str(out.get("why"))
+        db.execute("INSERT OR REPLACE INTO returns_sent VALUES (?, ?, ?, ?)", (key, p["orderId"], store.now(), result))
+        db.commit()
+        c_added += bool(out.get("added"))
+        print(f"  {'added (Safetyclaimfuture row ' + str(out.get('row')) + ')' if out.get('added') else 'skipped (' + str(out.get('why')) + ')'}: {line}")
     if a.apply:
-        print(f"Returns: {added} added, {skipped} skipped, {failed} not sent")
+        print(f"Returns: {added} added, {skipped} skipped, {failed} not sent. SAFE-T claims: {c_added} added, {c_failed} not sent")
 
 
 if __name__ == "__main__":

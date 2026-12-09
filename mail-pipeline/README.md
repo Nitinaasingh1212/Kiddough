@@ -107,9 +107,15 @@ When a supplier's mail (linked to an order or a new PI) has an .xlsx in their PI
 ## Amazon return requests → the orders sheet (returns_sync.py)
 
 Each "Return authorisation notification for Order …" mail becomes a row at the top of the orders sheet's **Return** tab
-(row 3, under the note), filled from the order's row in the **orders** tab: A–C, E–I, J (orders J then K), L (orders N),
+(under the note in row 2 and 5 empty rows that are always kept free for the team; a new row is inserted for every
+entry, above the newest), filled from the order's row in the **orders** tab: A–C, E–I, J (orders J then K), L (orders N),
 Q, R, D as a Seller Central link, K "Open", and M = Amazon's return reason, then the customer's comment. N and O are
-left for the team. Refund, SAFE-T and courier mails make no rows. Each mail is logged in a **Return log** tab.
+left for the team. Refund and courier mails make no rows. Each mail is logged in a **Return log** tab.
+
+SAFE-T claim mails become rows in the **Safetyclaimfuture** tab the same way (under its 5 empty top rows): one when a claim
+is filed (A order id, B "Pending", C the claim number and date, D Amazon's reason and issue) and one for each status
+update, at most one a day per claim (B "need to check", C "status changed, see Manage SAFE-T Claims in Seller Central":
+Amazon's update mails don't say the new status).
 
 Set up once:
 1. In the orders Google Sheet: Extensions → Apps Script → new file `ReturnsSync.gs` with `apps-script/ReturnsSync.gs`.

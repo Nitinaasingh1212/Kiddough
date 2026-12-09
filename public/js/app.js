@@ -992,6 +992,7 @@
       var ff = S.folderFiles[o.id];
       return '<div class="folder-line"><a class="btn small" href="' + esc(driveFolderUrl(o.folder)) + '" target="_blank" rel="noopener">Open folder ↗</a>' +
         (API.writes ? (ff && ff.files ? '' : '<button type="button" class="btn small quiet" data-act="folder-files" data-id="' + esc(o.id) + '">' + (ff && ff.loading ? 'Reading the folder…' : 'Show its files') + '</button>') : '') +
+        (API.writes ? '<button type="button" class="btn small quiet" data-act="folder-unlink" data-id="' + esc(o.id) + '" title="Only the link is removed: the folder and its files stay in Google Drive">Remove linked folder</button>' : '') +
         (ff && ff.error ? '<span class="error">' + esc(ff.error) + '</span>' : '') +
         (ff && ff.files ? '<details open><summary>' + esc(ff.name || 'Folder') + ': ' + ff.files.length + ' file' + (ff.files.length === 1 ? '' : 's') + '</summary><ul class="folder-files">' +
           ff.files.map(function (f) { return '<li><a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a> <span class="sub">' + esc(String(f.updated).slice(0, 10)) + '</span></li>'; }).join('') +
@@ -1050,6 +1051,22 @@
       Object.assign(o, patch); S.linkingFolder = null; renderOrders();
       toast(orderLabel(o) + ' linked to ' + (f ? f.name : 'the folder') + '. Mail documents for it go there from now on.');
     } catch (e) { toast('Not linked: ' + conflictText(e)); }
+  }
+
+  // Removes only the order's link to its folder (wrong folder, or to link another): the folder and its files stay in Drive.
+  // The old link stays in the Change log and the order's tracking, so it can be linked again.
+  async function unlinkFolder(id) {
+    var o = S.ordersById[id];
+    if (!o || !o.folder) return;
+    var ff = S.folderFiles[id], name = ff && ff.name ? ff.name : 'its Drive folder';
+    if (!window.confirm('Remove the link between ' + orderLabel(o) + ' and ' + name + '?\n\nThe folder and its files stay in Google Drive; only the link is removed. You can link a folder again afterwards.')) return;
+    var before = JSON.parse(JSON.stringify(o));
+    var patch = { folder: '', log: (o.log || []).concat(['Drive folder link removed (' + (ff && ff.name ? ff.name + ', ' : '') + driveFolderUrl(o.folder) + ')']) };
+    try {
+      await API.updateOrder(id, patch, before);
+      Object.assign(o, patch); delete S.folderFiles[id]; renderOrders();
+      toast(orderLabel(o) + ': folder link removed. Nothing was deleted in Drive.');
+    } catch (e) { toast('Link not removed: ' + conflictText(e)); }
   }
 
   // Products and rules: each China supplier's folder in Direct imports (her order folders are inside it)
@@ -2116,6 +2133,7 @@
       case 'folder-link': S.linkingFolder = id; var lo = S.ordersById[id]; if (lo && !S.folderLists[lo.supplier]) loadFolderList(lo.supplier); else renderOrders(); break;
       case 'folder-link-cancel': S.linkingFolder = null; renderOrders(); break;
       case 'folder-link-save': busy(el, linkFolder(id)); break;
+      case 'folder-unlink': busy(el, unlinkFolder(id)); break;
       case 'folder-setting': busy(el, saveFolderSetting(el.dataset.sup, el)); break;
       case 'pi-open': S.piUpload = { orderId: id, kind: 'pi' }; S.editingOrder = null; renderOrders(); break;
       case 'pi-cancel': S.piUpload = null; renderOrders(); break;

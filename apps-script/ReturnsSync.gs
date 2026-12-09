@@ -8,13 +8,15 @@
  *      (the team logs returns by hand too), unless the call says allowRepeat
  *   3. the order is found in orders column D (the text shown, so HYPERLINK cells are found too);
  *      on two rows, the one with the latest date in column C
- *   4. row 3 of Return (under the note in row 2) is filled: if it is blank it is used, otherwise a row is inserted there
- *      with row 4's formats and dropdowns. Filled from
- *      the orders row and the mail (see returnRow_)
+ *   4. a new row is inserted at the top of Return, under 5 empty rows that are always kept free above the entries
+ *      (rows 3 to 7, under the note in row 2; if there are fewer, empty rows are added). It takes the formats and
+ *      dropdowns of the entry below it, and is filled from the orders row and the mail (see buildReturn_)
  *   5. optional: the reason and comment are added on a new line in one orders column (script property
  *      ORDERS_COMMENT_COLUMN, e.g. P). Empty = off, and then the orders tab is only read.
  *   6. one line in the Return log tab
- * Nothing is deleted or overwritten: Return rows are inserted, the orders cell only ever gets a line added.
+ * SAFE-T claim mails (action logClaim) go the same way to the Safetyclaimfuture tab: a new row under its 5 empty
+ * top rows for each mail (claim filed, and every status update), with the order id, a status and the claim's details.
+ * Nothing is deleted or overwritten: rows are inserted, the orders cell only ever gets a line added.
  * Columns are used by letter, not by header (the headers no longer match what the columns hold).
  *
  * Set up (in the orders Google Sheet): Extensions → Apps Script → a new file ReturnsSync.gs with this text.
@@ -23,11 +25,13 @@
  * The /exec URL goes in .env as ORDERS_SHEET_URL.
  */
 
-const RS = { orders: 'orders', ret: 'Return', log: 'Return log', insertAt: 3, cols: 18 };   // A..R
+const RS = { orders: 'orders', ret: 'Return', log: 'Return log', insertAt: 3, cols: 18,   // Return: A..R, entries from row 3
+  claims: 'Safetyclaimfuture', claimsAt: 2, claimCols: 4,                                    // A order id, B status, C remarks, D notes
+  keepBlank: 5 };                                                                            // empty rows kept at the top
 const LOG_HEAD = ['When', 'Mail key', 'Order id', 'What', 'Return row', 'orders row', 'Note'];
 
 function doGet() {
-  return rsReply_({ ok: true, script: 'ReturnsSync', tabs: [RS.orders, RS.ret, RS.log] });
+  return rsReply_({ ok: true, script: 'ReturnsSync', tabs: [RS.orders, RS.ret, RS.claims, RS.log] });
 }
 
 function doPost(e) {
@@ -39,10 +43,10 @@ function doPost(e) {
   try { ss = rsBook_(); } catch (err) { return rsReply_({ ok: false, error: String(err.message || err) }); }
   try {
     if (b.action === 'preview') return rsReply_(Object.assign({ ok: true }, buildReturn_(ss, b)));   // reads only
-    if (b.action !== 'logReturn') return rsReply_({ ok: false, error: 'Unknown action: ' + b.action });
+    if (b.action !== 'logReturn' && b.action !== 'logClaim') return rsReply_({ ok: false, error: 'Unknown action: ' + b.action });
     const lock = LockService.getDocumentLock();
     if (!lock.tryLock(30000)) return rsReply_({ ok: false, error: 'The sheet is busy. Try again.' });
-    try { return rsReply_(Object.assign({ ok: true }, logReturn_(ss, b))); }
+    try { return rsReply_(Object.assign({ ok: true }, b.action === 'logClaim' ? logClaim_(ss, b) : logReturn_(ss, b))); }
     finally { lock.releaseLock(); }
   } catch (err) {
     return rsReply_({ ok: false, error: String(err && err.message || err) });
@@ -77,6 +81,40 @@ function findOrder_(sh, orderId) {
   const last = sh.getLastRow();
   if (last < 2) return [];
   return sh.getRange(2, 4, last - 1, 1).createTextFinder(orderId).matchEntireCell(true).findAll().map(function (r) { return r.getRow(); });
+}
+
+// A new row for an entry at the top of a tab: RS.keepBlank empty rows are kept free from firstRow down (the team types
+// into them), so empty rows are added when there are fewer; the entry's row is inserted right under them, above the
+// newest entry, with that entry's formats and dropdowns. Nothing below moves except down. Returns the new row.
+function newTopRow_(sh, firstRow, cols) {
+  const width = Math.max(cols, sh.getLastColumn());
+  const look = Math.max(0, Math.min(sh.getMaxRows() - firstRow + 1, 200));
+  const vals = look ? sh.getRange(firstRow, 1, look, cols).getDisplayValues() : [];
+  let blanks = 0;
+  while (blanks < vals.length && vals[blanks].every(function (x) { return !String(x).trim(); })) blanks++;
+  const hasEntries = blanks < vals.length;
+  function looksLikeBelow(row, n) {                       // formats and dropdowns of the entry below
+    const below = sh.getRange(row + n, 1, 1, width);
+    for (let i = 0; i < n; i++) {
+      const dest = sh.getRange(row + i, 1, 1, width);
+      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+    }
+  }
+  if (!hasEntries) {                                      // nothing in the tab yet: the row under the empty ones
+    const at = firstRow + RS.keepBlank;
+    if (sh.getMaxRows() < at) sh.insertRowsAfter(sh.getMaxRows(), at - sh.getMaxRows());
+    return at;
+  }
+  if (blanks < RS.keepBlank) {
+    sh.insertRowsBefore(firstRow, RS.keepBlank - blanks);
+    looksLikeBelow(firstRow, RS.keepBlank - blanks);
+    blanks = RS.keepBlank;
+  }
+  const at = firstRow + blanks;                           // the newest entry is here now; the new row goes above it
+  sh.insertRowBefore(at);
+  looksLikeBelow(at, 1);
+  return at;
 }
 
 function asTime_(v) { return v instanceof Date ? v.getTime() : 0; }
@@ -128,17 +166,8 @@ function logReturn_(ss, b) {
     log.appendRow([when, b.mailKey, p.orderId, 'skipped', '', p.ordersRow || '', 'already in Return tab, row ' + p.alreadyInReturn.join(', ')]);
     return { skipped: true, why: 'already in Return tab', rows: p.alreadyInReturn };
   }
-  const ret = tab_(ss, RS.ret), at = RS.insertAt, width = Math.max(RS.cols, ret.getLastColumn());
-  // a blank row 3 (the team keeps empty rows at the top to type into) is filled; otherwise a row is inserted there
-  const blank = ret.getRange(at, 1, 1, RS.cols).getDisplayValues()[0].every(function (x) { return !String(x).trim(); });
-  if (!blank) {
-    ret.insertRowBefore(at);
-    if (ret.getLastRow() > at) {                             // the new row looks like the one below it (formats, dropdowns)
-      const below = ret.getRange(at + 1, 1, 1, width), dest = ret.getRange(at, 1, 1, width);
-      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
-    }
-  }
+  const ret = tab_(ss, RS.ret);
+  const at = newTopRow_(ret, RS.insertAt, RS.cols);          // under the 5 empty rows at the top
   ret.getRange(at, 1, 1, RS.cols).setValues([p._values]);
   // optional: a line added to the orders row (never replacing what is there)
   let added = '';
@@ -154,11 +183,36 @@ function logReturn_(ss, b) {
   return { added: true, returnRow: at, ordersRow: p.ordersRow, note: note };
 }
 
+// A SAFE-T claim mail → a new row in Safetyclaimfuture (under its 5 empty top rows): one for the claim being filed and
+// one for every status update. b: { mailKey (one per claim, kind and day), orderId, claimId, kind: 'filed'|'updated',
+// date (yyyy-mm-dd), reason, issue }. Amazon's update mails don't say the new status: the row says to check Seller Central.
+function logClaim_(ss, b) {
+  ['orderId', 'mailKey', 'claimId'].forEach(function (k) { if (!b[k]) throw new Error('Missing ' + k + '.'); });
+  const log = logTab_(ss), when = new Date();
+  const keys = log.getLastRow() > 1 ? log.getRange(2, 2, log.getLastRow() - 1, 1).getValues().map(function (r) { return String(r[0]); }) : [];
+  if (keys.indexOf(String(b.mailKey)) >= 0) return { skipped: true, why: 'mail already logged' };
+  const sh = tab_(ss, RS.claims);
+  const day = b.date ? Utilities.formatDate(new Date(b.date + 'T12:00:00'), ss.getSpreadsheetTimeZone(), 'd MMM yyyy') : '';
+  const filed = b.kind === 'filed';
+  const v = [
+    txt_(b.orderId),
+    filed ? 'Pending' : 'need to check',
+    filed ? 'SAFE-T claim ' + b.claimId + ' filed' + (day ? ' on ' + day : '') + ' (from mail)'
+          : 'SAFE-T claim ' + b.claimId + ': status changed' + (day ? ' on ' + day : '') + ', see Manage SAFE-T Claims in Seller Central (from mail)',
+    filed ? joinLines_(b.reason ? 'Reason: ' + b.reason : '', b.issue ? 'Issue: ' + b.issue : '') : ''
+  ];
+  const at = newTopRow_(sh, RS.claimsAt, RS.claimCols);
+  sh.getRange(at, 1, 1, RS.claimCols).setValues([v]);
+  log.appendRow([when, b.mailKey, txt_(b.orderId), filed ? 'SAFE-T claim filed' : 'SAFE-T claim update', RS.claims + ' row ' + at, '', 'claim ' + b.claimId]);
+  return { added: true, row: at };
+}
+
 // Run from the editor to check the setup: reads the tabs, writes nothing
 function testReturnsSetup() {
   const ss = rsBook_();
   Logger.log('sheet: ' + ss.getName());
   Logger.log('orders rows: ' + tab_(ss, RS.orders).getLastRow() + ', Return rows: ' + tab_(ss, RS.ret).getLastRow() +
+    ', ' + RS.claims + ' rows: ' + tab_(ss, RS.claims).getLastRow() +
     ', TOKEN set: ' + !!PropertiesService.getScriptProperties().getProperty('TOKEN') +
     ', orders comment column: ' + (PropertiesService.getScriptProperties().getProperty('ORDERS_COMMENT_COLUMN') || 'off'));
 }

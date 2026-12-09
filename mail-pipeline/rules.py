@@ -350,6 +350,22 @@ def ordinal(n):
 
 # ---------------------------------------------------------------- the whole mail
 # ------------------------------------------------------------ Amazon return requests
+# SAFE-T claim mails: "Your SAFE-T Claim 47254-20830-6275004 was filed for order 402-…" (with the reason and issue)
+# and "Update to SAFE-T claim 47254-… for order 402-…" (only says the status changed; the new status is in Seller Central).
+_CLAIM = re.compile(r"safe-t claim\s+(\d{5}-\d{5}-\d{7})\s+(?:was filed\s+)?for order\s+(\d{3}-\d{7}-\d{7})", re.I)
+
+
+def claim_details(subject, body):
+    m = _CLAIM.search(subject or "")
+    if not m:
+        return None
+    kind = "updated" if re.match(r"\s*update to safe-t", subject or "", re.I) else "filed"
+    field = lambda label: (re.search(label + r"\s*:\s*(.+)", body or "", re.I) or [None, ""])[1].strip()
+    return {"claim_id": m.group(1), "order_id": m.group(2), "kind": kind,
+            "reason": field(r"Reason for SAFE-T claim") if kind == "filed" else "",
+            "issue": field(r"Details of the issue") if kind == "filed" else ""}
+
+
 # "Return authorisation notification for Order 404-…": a table of labels (Order Item, ASIN, Sku, Return Quantity,
 # Return Reason, and Customer's Comment when the customer typed one), then the values in the same order, one a line.
 # A comment can run over several lines, so each item is found by its ASIN line (the line after the item's title).
