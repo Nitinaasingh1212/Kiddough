@@ -77,9 +77,35 @@ def tell(cfg, req, status, error=""):
         log(f"could not tell the sheet '{status}': {exc}")
 
 
+def running(pid):
+    """Is a Python process with this id still running? (A closed window leaves the lock file behind.)"""
+    if not pid or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        try:
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                 capture_output=True, text=True, timeout=20).stdout
+        except Exception:
+            return True                        # can't tell: be careful and treat it as running
+        return "python" in out.lower()
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True
+
+
 def take_lock():
-    if LOCK.exists() and time.time() - LOCK.stat().st_mtime < 30 * 60:
-        sys.exit(f"Another copy seems to be running (lock file {LOCK}). Delete it if not.")
+    if LOCK.exists():
+        try:
+            pid = int(LOCK.read_text().strip() or 0)
+        except (OSError, ValueError):
+            pid = 0
+        if running(pid):
+            sys.exit(f"Another copy is already running (process {pid}). Close that window first.")
+        log("an old lock file was left behind by a closed window: taking it over")
     LOCK.write_text(str(os.getpid()))
 
 
