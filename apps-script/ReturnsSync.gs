@@ -8,7 +8,8 @@
  *      (the team logs returns by hand too), unless the call says allowRepeat
  *   3. the order is found in orders column D (the text shown, so HYPERLINK cells are found too);
  *      on two rows, the one with the latest date in column C
- *   4. a row is inserted at row 3 of Return (under the note in row 2), with row 4's formats and dropdowns, filled from
+ *   4. row 3 of Return (under the note in row 2) is filled: if it is blank it is used, otherwise a row is inserted there
+ *      with row 4's formats and dropdowns. Filled from
  *      the orders row and the mail (see returnRow_)
  *   5. optional: the reason and comment are added on a new line in one orders column (script property
  *      ORDERS_COMMENT_COLUMN, e.g. P). Empty = off, and then the orders tab is only read.
@@ -128,11 +129,15 @@ function logReturn_(ss, b) {
     return { skipped: true, why: 'already in Return tab', rows: p.alreadyInReturn };
   }
   const ret = tab_(ss, RS.ret), at = RS.insertAt, width = Math.max(RS.cols, ret.getLastColumn());
-  ret.insertRowBefore(at);
-  if (ret.getLastRow() > at) {                               // the new row looks like the one below it (formats, dropdowns)
-    const below = ret.getRange(at + 1, 1, 1, width), dest = ret.getRange(at, 1, 1, width);
-    below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-    below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+  // a blank row 3 (the team keeps empty rows at the top to type into) is filled; otherwise a row is inserted there
+  const blank = ret.getRange(at, 1, 1, RS.cols).getDisplayValues()[0].every(function (x) { return !String(x).trim(); });
+  if (!blank) {
+    ret.insertRowBefore(at);
+    if (ret.getLastRow() > at) {                             // the new row looks like the one below it (formats, dropdowns)
+      const below = ret.getRange(at + 1, 1, 1, width), dest = ret.getRange(at, 1, 1, width);
+      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      below.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+    }
   }
   ret.getRange(at, 1, 1, RS.cols).setValues([p._values]);
   // optional: a line added to the orders row (never replacing what is there)
