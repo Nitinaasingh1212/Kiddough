@@ -29,21 +29,25 @@ HERE = Path(__file__).resolve().parent
 
 
 def load_config():
-    """Read KEY=VALUE lines from the nearest .env. Spaces around = are fine."""
-    env_file = next((p for p in (HERE / ".env", HERE.parent / ".env") if p.exists()), None)
-    if env_file is None:
+    """Read KEY=VALUE lines from .env here and in the folder above (here wins for a key set in both).
+    Spaces around = are fine."""
+    files = [p for p in (HERE / ".env", HERE.parent / ".env") if p.exists()]
+    if not files:
         sys.exit("No .env found next to this script or in the folder above.")
+    env_file = " or ".join(str(p) for p in files)
 
     env = {}
-    for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]  # only quotes that wrap the whole value
-        env[key.strip()] = value
+    for f in files:
+        for line in f.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]  # only quotes that wrap the whole value
+            if value or key.strip() not in env:
+                env.setdefault(key.strip(), value)
 
     address = env.get("MAIL_ADDRESS", "")
     password = (env.get("MAIL_PASSWORD") or env.get("GMAIL_APP_PASSWORD") or "").replace(" ", "")
