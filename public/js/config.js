@@ -25,5 +25,6 @@ window.REORDER_CONFIG = {
   //   sarah: { firstProfile: 'Sarah advance', secondProfile: 'Sarah balance' }
   paymentLink: 'https://hdfcbankvl.wooqer.com/tpub/oelpr.do?i=134805&action=0&gi=83216&og=189',
   paymentLinks: {},
+  driveSave: false,       // New order / Update PI: offer saving the PI to Google Drive (off until the Direct imports folders are wired in)
   asOf: '2026-12-01'      // fixed date so results match the Simulation tests sheet; set to null to use today
 };

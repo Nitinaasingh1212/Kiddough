@@ -185,7 +185,9 @@
     $main.innerHTML =
       '<section class="day"><h1>Build order</h1>' +
         '<p class="lede">Turn the approved quantities into ' + C.esc(C.firstName(s)) + '\'s PO and a suggested PI. PO quantities are in our packs; ' +
-        'PI qty is rounded up to full cartons (lines with no carton size on her PI are left as they are). Both downloads are ' + C.esc(C.firstName(s)) + '\'s own file (' + C.esc(cat().source || 'her PI') + '), filled in' +
+        'PI qty is rounded up to full cartons (lines with no carton size on her PI are left as they are). Both downloads are ' + C.esc(C.firstName(s)) + '\'s own file (' + (cat().templateFile
+          ? 'her PI ' + C.esc(cat().templateFile.piNo || cat().templateFile.name) + ' from Google Drive, saved ' + C.esc(String(cat().templateFile.savedOn).slice(0, 10))
+          : C.esc(cat().source || 'her PI')) + '), filled in' +
         (cat().rows.some(function (x) { return x.piecesPerUnit > 1; }) ? ', in her units: a pack of 10 corner guards is 10 pieces there' : '') + '.</p></section>' +
       '<section class="panel bo-head">' +
         '<div class="bo-fields">' +
@@ -282,11 +284,19 @@
     btn.disabled = true; var label = btn.textContent; btn.textContent = 'Making the file…';
     try {
       await loadScript('vendor/jszip.min.js');
-      var res = await fetch(c.template, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error('Could not load the template (' + res.status + ')');
-      var values = {}, formulas = {};
+      // her newest PI saved from New order (Google Drive) if there is one, else the file that came with the site
+      var buf;
+      if (c.templateFile && C.API.fetchPiFile) buf = await C.API.fetchPiFile(c.templateFile.id);
+      else {
+        var res = await fetch(c.template, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('Could not load the template (' + res.status + ')');
+        buf = await res.arrayBuffer();
+      }
+      var values = {}, formulas = {}, offFile = [];
       c.rows.forEach(function (x) {
         var l = lineFor(x);
+        // a product added from a PI that isn't her template has no row in this file: say so instead of writing it somewhere
+        if (x.row >= 900) { if ((kind === 'po' ? l.po : l.pi) > 0) offFile.push(x.productName || x.item); return; }
         values[c.cells.qty + x.row] = kind === 'po' ? (l.poPieces || null) : (l.piPieces || null);
         if (x.asinFixed) values[c.cells.asin + x.row] = x.asin;
       });
@@ -295,11 +305,12 @@
       if (kind === 'po') { values[c.cells.title] = 'PURCHASE ORDER'; values[c.cells.numberLabel] = 'PO No:'; }
       // the templates' totals miss lines: Jenny's the last row, Sarah's the bed rails (row 18 has no qty total), May's the spring
       formulas[c.cells.qty + c.totalsRow] = 'SUM(' + c.cells.qty + c.firstRow + ':' + c.cells.qty + c.lastRow + ')';
-      var blob = await root.XlsxFill.fill(await res.arrayBuffer(), { sheet: c.sheet, alsoSheets: c.alsoSheets, values: values, formulas: formulas });
+      var blob = await root.XlsxFill.fill(buf, { sheet: c.sheet, alsoSheets: c.alsoSheets, values: values, formulas: formulas });
       var name = C.firstName(sup(B.supplier)) + ' ' + (kind === 'po' ? 'PO ' + B.poNo : 'suggested PI' + (B.piNo ? ' ' + B.piNo : '')) + ' ' + B.date + '.xlsx';
       var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]+/g, '-');
       document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-      C.toast((kind === 'po' ? 'PO' : 'Suggested PI') + ' downloaded: ' + ls.length + ' lines');
+      C.toast((kind === 'po' ? 'PO' : 'Suggested PI') + ' downloaded: ' + (ls.length - offFile.length) + ' lines' +
+        (offFile.length ? '. Not in her file, add by hand: ' + offFile.join(', ') : ''));
     } catch (e) { err.textContent = 'Could not make the file: ' + e.message; }
     finally { btn.disabled = false; btn.textContent = label; }
   }

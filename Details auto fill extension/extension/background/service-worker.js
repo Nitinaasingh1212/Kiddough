@@ -102,6 +102,7 @@ async function profileForPending(pending) {
 /** The order's own numbers from the reorder desk, as custom fields named exactly like the HDFC form's questions
  *  (an exact label wins over the saved profile). The profile in the database is not changed. Dates are left out:
  *  the form's date boxes only take its own date picker. */
+const PROFORMA_DOC = 'Proforma Invoice (accepted)/Commercial Invoice/Purchase order raised by us duly accepted by the Foreign Party (in case of advance import payment)';
 function withOrderFields(customFields, pending) {
   const o = pending.order || {};
   const pi = o.pi || pending.pi || '';
@@ -112,9 +113,11 @@ function withOrderFields(customFields, pending) {
     ['Amount of Remittance', o.remit],
     ['Amount', o.piAmount],
     ['Invoice Number (Commercial/Performa pls attach)', pi],
-    ['Special Ref to be mentioned in SWIFT', pi ? 'PI NO. ' + pi : ''],
+    ['Special Ref to be mentioned in SWIFT', pi],                     // the PI number alone, no "PI NO."
     ['Part Payment done earlier', pending.order ? (letter === 2 ? 'Yes' : 'No') : ''],
-    ['Goods Description', o.goods]
+    ['Goods Description', o.goods],
+    // 3.1.1: the proforma invoice is attached to every request letter (1st and 2nd)
+    ['Please tick documents to be attached with application', PROFORMA_DOC]
   ].filter((x) => x[1] != null && String(x[1]).trim() !== '');
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const replaced = new Set(add.map((x) => norm(x[0])));

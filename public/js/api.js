@@ -63,6 +63,15 @@
     writeStore(s);
   }
 
+  // a product added on Products and rules, as js/data.js has them
+  function newProductRecord(p) {
+    var n = function (v) { var x = Number(v); return v === '' || v == null || !isFinite(x) ? null : x; };
+    return { id: p.productId, supplier: p.supplierId, name: String(p.name).trim(), asin: p.asin || null, code: null,
+      manualMonthly: n(p.monthly), roundTo: n(p.roundTo) || n(p.cartonQty), cartonQty: n(p.cartonQty), priceUsd: n(p.priceUsd), minQty: n(p.minQty),
+      targetMonths: null, override: null, active: true, lucknow: 0, amazon: 0, amazon30: 0, other30: 0, onOrder: [], addedOnDesk: true };
+  }
+  root.ReorderNewProduct = newProductRecord;
+
   // ---- sample mode ----
   var mock = {
     load: function () {
@@ -70,6 +79,7 @@
       var s = readStore();
       migrateStore(s, d);
       if (s.rules) d.rules = s.rules;
+      if (s.newProducts) d.products = d.products.concat(s.newProducts.filter(function (np) { return !d.products.some(function (x) { return x.id === np.id; }); }));
       if (s.suppliers) d.suppliers = d.suppliers.map(function (x) { return Object.assign(x, pick(s.suppliers[x.id], SUPPLIER_KEYS)); });
       if (s.products) d.products = d.products.map(function (x) { return Object.assign(x, pick(s.products[x.id], PRODUCT_KEYS)); });
       if (s.newOrders) d.orders = d.orders.concat(s.newOrders);
@@ -85,6 +95,8 @@
       d.mailState = s.mailState || {};
       d.drafts = s.drafts || [];
       d.catalogue = clone(root.SUPPLIER_CATALOGUE || {});
+      if (s.catalogue) Object.keys(s.catalogue).forEach(function (k) { if (d.catalogue[k]) d.catalogue[k].rows = s.catalogue[k]; });
+      d.piFiles = [];
       d.builds = s.builds || [];
       d.replies = [];
       return wait(d);
@@ -128,6 +140,23 @@
       writeStore(s); return wait({ ok: true });
     },
     queueReply: function () { return Promise.reject(new Error('Replies need the live sheet and the mail pipeline.')); },
+    // p: { productId, supplierId, supplier, name, asin, monthly, cartonQty, roundTo, priceUsd, minQty }
+    addProduct: function (p) {
+      var s = readStore();
+      s.newProducts = (s.newProducts || []).filter(function (x) { return x.id !== p.productId; }).concat([newProductRecord(p)]);
+      writeStore(s); return wait({ ok: true });
+    },
+    // rows: the supplier's catalogue lines; replaceAll: these are all of them now (a new PI is her template)
+    setCatalogue: function (supplier, rows, replaceAll) {
+      var s = readStore(); s.catalogue = s.catalogue || {};
+      var cur = s.catalogue[supplier] || clone(((root.SUPPLIER_CATALOGUE || {})[supplier] || {}).rows || []);
+      if (replaceAll) cur = rows;
+      else rows.forEach(function (x) { cur = cur.filter(function (y) { return y.row !== x.row; }).concat([x]); });
+      s.catalogue[supplier] = cur.sort(function (a, b) { return a.row - b.row; });
+      writeStore(s); return wait({ ok: true });
+    },
+    savePiFile: function () { return Promise.reject(new Error('Saving to Google Drive needs the live sheet (the Worker).')); },
+    fetchPiFile: function () { return Promise.reject(new Error('Files in Google Drive need the live sheet (the Worker).')); },
     saveSettings: function (payload) {
       var s = readStore();
       s.rules = payload.rules;
@@ -277,6 +306,25 @@
     },
     // Build order drafts: into the PO builds tab
     saveBuild: function (b) { return WRITES ? sheetWrite('saveBuild', b) : mock.saveBuild(b); },
+    // a new row in Final Manage Inventory (and its sales copy) plus a Desk products row
+    addProduct: function (p) { return WRITES ? sheetWrite('addProduct', p) : mock.addProduct(p); },
+    // the Supplier catalogue tab: the lines Build order works from (carton size, CBM, price)
+    // templateFileId: a PI file just saved to Drive, marked as her template in the same write
+    setCatalogue: function (supplier, rows, replaceAll, templateFileId) {
+      if (!WRITES) return mock.setCatalogue(supplier, rows, replaceAll);
+      return sheetWrite('setCatalogue', { supplier: supplier, rows: rows, replace: true, replaceAll: !!replaceAll, templateFileId: templateFileId || '' });
+    },
+    // f: { supplierId, supplier, piNo, orderId, fileName, data (base64), template }
+    savePiFile: function (f) { return WRITES ? sheetWrite('savePiFile', f) : mock.savePiFile(f); },
+    fetchPiFile: async function (id) {
+      if (!WRITES) return mock.fetchPiFile(id);
+      var res = await fetch(CFG.apiBase + '/pi-file?id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' });
+      var out = await res.json();
+      if (!out.ok) throw new Error(out.error || 'Could not read the file from Google Drive.');
+      var bin = atob(out.data), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    },
     // a reply typed on the Mails screen: queued in the Desk replies tab; the mail pipeline saves it as a Gmail draft
     queueReply: function (r) {
       if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.queueReply(r);

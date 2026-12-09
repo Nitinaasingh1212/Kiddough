@@ -16,6 +16,7 @@ It reads the Google Sheet the on-ground team keeps, and writes the desk's order 
 | `public/js/sheet.js` | Turns the rows from the Google Sheet into stock, sales and open orders. |
 | `public/js/app.js` | The screens and their buttons. |
 | `public/js/build.js` | The Build order screen: PO and suggested PI from the approved quantities. |
+| `public/js/neworder.js` | **New order from a PI** (Open orders) and **Add a product** (Products and rules). |
 | `public/js/catalogue.js` | Each supplier's PI lines (carton size, CBM, price, pieces per pack), made by `tools/make_catalogue.py`. |
 | `public/js/xlsxfill.js` | Fills the supplier's own .xlsx in the browser without changing anything else in it. Uses `public/vendor/jszip.min.js`. |
 | `public/templates/jenny-pi.xlsx` | Jenny's PI file, used for both the PO and the suggested PI. |
@@ -56,7 +57,12 @@ To run the Worker on your laptop as it runs on Cloudflare, create `.dev.vars` ne
 
    With the mail pipeline running, these are the real ops mailbox. Four views: **Needs you** (suggestions to accept, mails to link), **Updated by mail** (an order moved on by itself from a forwarder's mail), **Filed / handled**, and **All**; plus filters by sender and by date. Every mail starts with one line saying what, if anything, to do. **Reply** saves a reply as a Gmail draft in the same thread; she sends it from Gmail.
 4. **Build order** (`#/build`): one row per line of the supplier's PI. PO qty starts from what was approved on Today's order list (in our packs); PI qty is in the PI's units (pieces for bulk items), rounded up to full cartons, and can be changed. A meter compares total CBM with the container target (Jenny: 30 ± 1) and lists what to add (soonest to run out first) or cut (most stock left first). **Download PO** and **Download suggested PI** fill Jenny's own file: her pictures, formulas, totals and stamp stay; the quantity, number, date and two corrected ASINs are filled in, and the total now includes the last row. **Save draft** keeps it in the sheet's PO builds tab, so PO, suggested PI and the confirmed PI can be compared.
-5. **Products and rules** (`#/settings`): supplier lead times and targets, per-product overrides, temporary demand changes, and file uploads.
+   If a supplier has a PI saved as her template (below), the downloads fill that file from Google Drive instead.
+5. **Products and rules** (`#/settings`): supplier lead times and targets, per-product overrides, temporary demand changes, and file uploads. **Add a product** adds a row at the end of the supplier's rows in Final Manage Inventory (and its sales copy), with the row above's formulas, plus a row in **Desk products** with its pack size and price.
+
+**New order from a PI** (Open orders): pick the supplier and upload her PI (.xlsx). The PI number (asked for, filled in from the file when it has one), the quantities, and each line's qty per carton, CBM per carton and price are read from the file by its header row, so Jenny's, Sarah's and May's layouts all work, with or without an ASIN column. Lines are matched to her catalogue by item text (allowing small differences such as "bedrail grey" / "grey bed rail"), then by ASIN. Lines new on the PI can be ticked to be added as products. **Create order** then: adds the ticked products, updates Build order's lines (the **Supplier catalogue** tab), and creates the order like an accepted PI mail. A PI can become the supplier's Build order template only if its columns are where her template has them and it has all of her current lines (a PI with only the ordered lines would drop the rest); otherwise its numbers update her lines on the current template, and a new product from it is counted in Build order but left out of the downloads. Saving the PI to Google Drive (and so using a PI as Build order template) is switched off for now (`driveSave` in `js/config.js`) until it files into the Direct imports order folders.
+
+**Sale history** (under "Why this number" on each line): Amazon's last 7 / 30 / 31 to 60 / 61 to 90 days from the FBA report, and other channels month by month from the Daily Open Sale tab. "Sale a month" itself uses the last 30 days only (Amazon + other channels, plus the sales buffer), or her estimate if that is higher.
 
 ## The calculation (js/engine.js)
 
@@ -114,7 +120,9 @@ Safety checks:
    After that, to update it: **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. The URL stays the same. Saving alone does not change the running copy.
 5. **File → Settings → Time zone**: (GMT+05:30) India Standard Time, so dates in the notes are right.
 
-The script adds four tabs the first time it needs them: Desk orders, Desk orders archive, order tracking archive and Desk log.
+The script adds four tabs the first time it needs them: Desk orders, Desk orders archive, order tracking archive and Desk log; and PI files and Desk products once those are used.
+
+Saving PIs to Google Drive needs Drive access: the first time after pasting this version, Google asks to authorize again (Review permissions → the account → Allow). The files go to the Drive of the account the web app runs as (Deploy → Execute as: Me).
 
 ### Step 2: host it on Cloudflare
 

@@ -80,6 +80,8 @@
     recompute();
     renderChrome();
     if (window.BuildOrder) window.BuildOrder.init({ S: S, API: API, E: E, esc: esc, fmt: fmt, decision: decision, toast: toast, firstName: firstName });
+    if (window.NewOrder) window.NewOrder.init({ S: S, API: API, E: E, esc: esc, fmt: fmt, toast: toast, firstName: firstName, ordinal: ordinal,
+      orderLabel: orderLabel, conflictText: conflictText, recompute: recompute, render: render, renderOrders: renderOrders });
     window.addEventListener('hashchange', route);
     route();
     if (API.mode === 'sheet') {
@@ -115,7 +117,10 @@
   function clock(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
   function userBusy() {
     var a = document.activeElement;
-    return $dialog.open || !!(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.type !== 'search');
+    // only typing holds a redraw back: a dropdown, tick box or button that kept the focus must not freeze the screen
+    // (it did: the Mails list stayed on old mails while the header said it had read the new ones)
+    return $dialog.open || !!(a && (a.tagName === 'TEXTAREA' ||
+      (a.tagName === 'INPUT' && !/^(search|checkbox|radio|file|button|submit)$/.test(a.type))));
   }
   async function readSheet(manual) {
     if (S.reading) return;
@@ -476,6 +481,30 @@
       '<p class="runway-note' + (bad ? ' bad' : '') + '">' + esc(note) + '</p>';
   }
 
+  // Under "Why this number": the sales behind "Sale a month", month by month where the sheet has them
+  function saleHistoryHTML(r) {
+    var h = r.product.saleHistory || {}, a = h.amazon, open = (h.open || []).slice(-6);
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var rows = '';
+    if (a && a.t30 != null) {
+      var cells = [['Last 7 days', a.t7], ['Last 30 days', a.t30]];
+      if (a.t60 != null) cells.push(['31 to 60 days ago', Math.max(0, a.t60 - a.t30)]);
+      if (a.t90 != null) cells.push(a.t60 != null ? ['61 to 90 days ago', Math.max(0, a.t90 - a.t60)] : ['Last 90 days', a.t90]);
+      rows += '<tr><th scope="row">Amazon (FBA report)</th>' + cells.filter(function (c) { return c[1] != null; }).map(function (c) {
+        return '<td><span class="sub">' + c[0] + '</span>' + fmt(c[1]) + '</td>'; }).join('') + '</tr>';
+    }
+    if (open.length) {
+      rows += '<tr><th scope="row">Daily open sale (other channels)</th>' + open.map(function (m) {
+        var y = Number(m.month.slice(0, 4)), mo = Number(m.month.slice(5, 7));
+        var full = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+        return '<td><span class="sub">' + MON[mo - 1] + (m.days < full ? ' (' + m.days + ' days)' : '') + '</span>' + fmt(m.qty) + '</td>'; }).join('') + '</tr>';
+    }
+    var buf = Math.round(((S.data.rules || {}).salesBuffer || 0) * 100);
+    return '<div class="sale-hist"><h4>Sale history</h4>' + (rows ? '<table>' + rows + '</table>' : '') +
+      '<p class="note-line">"Sale a month" looks at the last 30 days only: Amazon\'s last 30 days plus other channels\' last 30 days, plus ' + buf +
+      '%. If your own estimate is higher, the estimate is used. "Rising" or "Slowing" compares the last 30 days with the 90-day average on Amazon and with September on other channels.</p></div>';
+  }
+
   function lineHTML(r) {
     var p = r.product, d = decision(r.id), qty = chosenQty(r);
     var edited = !d && S.edits[r.id] != null && S.edits[r.id] !== r.qty;
@@ -513,7 +542,7 @@
           '<button type="button" class="btn quiet" data-act="cancel-reason" data-id="' + r.id + '">Cancel</button>' +
           '</div>';
       }
-      why = '<div class="why" id="' + wid + '"><ol>' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ol>' +
+      why = '<div class="why" id="' + wid + '"><ol>' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ol>' + saleHistoryHTML(r) +
         (S.errors[r.id] ? '<p class="error" role="alert">' + esc(S.errors[r.id]) + '</p>' : '') + form +
         (d && d.reason ? '<p class="note-line">Reason: ' + esc(d.reason) + (d.note ? '. ' + esc(d.note) : '') + '</p>' : '') + '</div>';
     }
@@ -673,7 +702,9 @@
     S.data.orders.forEach(function (o) { (bySup[o.supplier] = bySup[o.supplier] || []).push(o); });
     var linesByOrder = {};
     S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { (linesByOrder[l.order] = linesByOrder[l.order] || []).push({ productId: p.id, name: p.name, qty: l.qty, lucknow: p.lucknow || 0, desk: !!l.desk }); }); });
-    $main.innerHTML = '<section class="day"><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></section>' +
+    var NO = window.NewOrder;
+    $main.innerHTML = '<section class="day day-actions"><div><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></div>' +
+        (NO && !NO.isOpen() ? NO.buttonHTML() : '') + '</section>' + (NO ? NO.panelHTML() : '') +
       S.data.suppliers.filter(function (s) { return bySup[s.id]; }).map(function (sup) {
         return '<section class="order-group"><h2>' + esc(sup.name) + '</h2>' +
           bySup[sup.id].sort(function (a, b) { return a.eta < b.eta ? -1 : 1; }).map(function (o) { return orderHTML(o, sup, linesByOrder[o.id] || []); }).join('') +
@@ -819,7 +850,7 @@
     var o = payUpdate('copy');
     return ['Invoice Number: ' + o.pi, 'Invoice Date: ' + o.piDate, 'Amount (PI): ' + o.piAmount, 'Total Amount to be remitted: ' + o.remit,
       'In words: ' + o.remitWords, 'Amount of Remittance: ' + o.remit, 'Part Payment done earlier: ' + (o.letter === 2 ? 'Yes' : 'No'),
-      'Goods Description: ' + o.goods, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: PI NO. ' + o.pi].join('\n');
+      'Goods Description: ' + o.goods, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: ' + o.pi].join('\n');
   }
 
   function orderHTML(o, sup, lines) {
@@ -906,6 +937,7 @@
         (up.unmatched.length ? '<p class="note-line warn">Not on the site, so not counted: ' + esc(up.unmatched.join(', ')) + '</p>' : '') +
         '<p class="note-line">' + (changed ? changed + ' product' + (changed > 1 ? 's' : '') + ' change. Products on file but not in this file are set to 0.' : 'Quantities are the same as on file.') + '</p>';
     }
+    if (up.lines && API.writes && API.savePiFile && (window.REORDER_CONFIG || {}).driveSave) html += '<label class="check"><input type="checkbox" id="pu-drive" checked> Save this file to Google Drive (Kiddough PIs / ' + esc(S.suppliersById[o.supplier].name) + ')</label>';
     html += '<p class="error" id="pu-err" role="alert"></p><div class="order-actions">' +
       (up.lines ? '<button type="button" class="btn primary" data-act="pi-save" data-id="' + o.id + '">Save to the order</button>' : '') +
       '<button type="button" class="btn quiet" data-act="pi-cancel">Cancel</button></div></div>';
@@ -955,7 +987,7 @@
         var byLayout = catalogueLines(rows, (S.data.catalogue || {})[o.supplier]);
         if (!byLayout) throw new Error('No header row with "ASIN" and a quantity column (like "Total QTY") in the first sheet, and it isn\'t in ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout either.');
         if (!byLayout.lines.length) throw new Error('It is ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout, but no line on the site has a quantity in it.');
-        S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: byLayout.number, lines: byLayout.lines, unmatched: byLayout.unmatched };
+        S.piUpload = { orderId: id, kind: kind, fileName: file.name, file: file, number: byLayout.number, lines: byLayout.lines, unmatched: byLayout.unmatched };
         renderOrders();
         return;
       }
@@ -983,7 +1015,7 @@
         lines.push({ productId: pid, qty: Math.round(qty / pieces), fileQty: qty });
       }
       if (!lines.length) throw new Error('Found the header row but no products with a quantity under it.');
-      S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: number, lines: lines, unmatched: unmatched };
+      S.piUpload = { orderId: id, kind: kind, fileName: file.name, file: file, number: number, lines: lines, unmatched: unmatched };
     } catch (e) {
       S.piUpload = { orderId: id, kind: kind, fileName: file.name, error: 'Could not read ' + file.name + ': ' + e.message };
     }
@@ -1018,8 +1050,17 @@
       if (patch.earlierRefs) o.earlierRefs = patch.earlierRefs;
       if (patch.docs) o.docs = patch.docs;
       o.log = patch.log;
+      var drive = document.getElementById('pu-drive'), driveNote = '';
+      if (drive && drive.checked && up.file) {
+        try {
+          var sup = S.suppliersById[o.supplier];
+          var data = await new Promise(function (ok, bad) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result).split(',')[1] || ''); }; fr.onerror = bad; fr.readAsDataURL(up.file); });
+          await API.savePiFile({ supplierId: sup.id, supplier: sup.name, piNo: o.ref || '', orderId: o.id, fileName: up.fileName, data: data, template: false });
+          driveNote = ' Saved to Google Drive.';
+        } catch (e) { driveNote = ' Not saved to Google Drive: ' + e.message; }
+      }
       S.piUpload = null; recompute(); render();
-      toast(orderLabel(o) + ' updated from ' + up.fileName + (patch.ref ? '. PI number is now ' + patch.ref : '') + (API.writes ? '. Written to the sheet.' : ''));
+      toast(orderLabel(o) + ' updated from ' + up.fileName + (patch.ref ? '. PI number is now ' + patch.ref : '') + (API.writes ? '. Written to the sheet.' : '') + driveNote);
     } catch (e) { o.ref = before.ref; if (err) err.textContent = 'Not saved: ' + conflictText(e); }
   }
 
@@ -1700,6 +1741,7 @@
           '<td><input type="email" data-sup="' + s.id + '" data-k="email" value="' + esc(s.email || '') + '" placeholder="name@supplier.com"></td></tr>';
       }).join('') + '</tbody></table></div></section>' +
 
+      (window.NewOrder ? window.NewOrder.addProductHTML() : '') +
       '<section class="panel"><h2>Products</h2><p>Leave a box empty to use the supplier\'s setting. Use "Demand change" for a temporary rise or fall, such as bed rails +20% until 31 Jan.</p>' +
       '<label class="field search" style="margin-bottom:10px"><span class="sr-only">Find a product</span><input type="search" id="product-search" placeholder="Find a product" value="' + esc(S.productSearch) + '"></label>' +
       '<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th>Supplier</th><th>Your estimate a month</th><th>Pack multiple</th><th>Minimum</th><th>Target (months)</th><th>Demand change (%)</th><th>Until</th><th>Active</th></tr></thead><tbody>' +

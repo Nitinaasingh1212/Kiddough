@@ -119,11 +119,26 @@
     var amazon = {}, snapshot = null;
     (feed.amazon || []).forEach(function (r) {
       var a = String(r[1] || '').trim();
-      if (a && !amazon[a]) amazon[a] = { t30: num(r[2]) || 0, t90: num(r[3]) || 0 };
+      if (a && !amazon[a]) amazon[a] = { t30: num(r[2]) || 0, t90: num(r[3]) || 0, t7: num(r[4]), t60: num(r[5]) };
       var d = isoDate(r[0]); if (d && (!snapshot || d > snapshot)) snapshot = d;
     });
     var openSale = {};
     (feed.openSale || []).forEach(function (r) { var k = norm(r[0]); if (k && !openSale[k]) openSale[k] = { sep: num(r[1]), now: num(r[2]) }; });
+    // month by month from the "Daily Open Sale" tab (newer Code.gs only)
+    var osm = feed.openSaleMonths, openMonths = {};
+    if (osm && Array.isArray(osm.rows)) osm.rows.forEach(function (r) {
+      var k = norm(r[0]);
+      if (k && !openMonths[k]) openMonths[k] = osm.months.map(function (m, i) { return { month: m, qty: num((r[1] || [])[i]) || 0, days: osm.days[i] }; });
+    });
+
+    // products added on the website (Desk products tab), so they are on the list like the ones in js/data.js
+    (feed.deskProducts || []).forEach(function (r) {
+      var id = String(r.id || '').trim();
+      if (!id || data.products.some(function (x) { return x.id === id; })) return;
+      if (!data.suppliers.some(function (s) { return s.id === r.supplierId; })) return;
+      data.products.push(root.ReorderNewProduct({ productId: id, supplierId: r.supplierId, name: r.name, asin: r.asin,
+        cartonQty: r.cartonQty, roundTo: r.roundTo, priceUsd: r.priceUsd, minQty: r.minQty }));
+    });
 
     var cols = orderSlots(data, feed);
     var found = sheetOrders(data, feed, cols);
@@ -159,6 +174,12 @@
       p.trend = f ? { amazonT30: f.t30, amazonT90: f.t90 } : null;
       var o = openSale[norm(p.asin || p.code || '')];
       p.otherTrend = o ? { sep: o.sep, nov: o.now == null ? null : Math.round(o.now * 10) / 10 } : null;
+      // for "Sale history" under the line: what the Amazon report and the Daily Open Sale tab hold
+      p.saleHistory = {
+        amazon: f ? { t7: f.t7, t30: f.t30, t60: f.t60, t90: f.t90 } : null,
+        open: openMonths[norm(p.asin || p.code || '')] || null,
+        other30: p.other30
+      };
     });
 
     // rows that belong to a known supplier but aren't in the product list yet
@@ -192,8 +213,20 @@
       data.mailsSyncedAt = feed.mailsSyncedAt || null;
     }
 
-    // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row
+    // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row.
+    // A supplier whose newest PI file is marked Template (New order on Open orders) has only the tab's lines, made from
+    // that file, and Build order fills that file.
     data.catalogue = JSON.parse(JSON.stringify(root.SUPPLIER_CATALOGUE || {}));
+    data.piFiles = Array.isArray(feed.piFiles) ? feed.piFiles : [];
+    data.piFiles.forEach(function (f) {
+      var c = data.catalogue[f.supplierId];
+      if (!c || String(f.template).toLowerCase() !== 'template') return;
+      if (!c.templateFile || String(f.savedOn) >= String(c.templateFile.savedOn)) c.templateFile = { id: f.id, name: f.fileName, savedOn: f.savedOn, piNo: f.piNo, url: f.url };
+    });
+    Object.keys(data.catalogue).forEach(function (k) {
+      var c = data.catalogue[k];
+      if (c.templateFile && (feed.catalogue || []).some(function (r) { return r.supplier === k; })) c.rows = [];
+    });
     (feed.catalogue || []).forEach(function (r) {
       var c = data.catalogue[r.supplier];
       if (!c) return;
@@ -202,6 +235,14 @@
       ['no', 'item', 'desc', 'asin', 'productId', 'cartonSize'].forEach(function (k) { if (r[k] !== '' && r[k] != null) x[k] = String(r[k]); });
       ['perCarton', 'piecesPerUnit', 'cbm', 'nw', 'gw', 'price'].forEach(function (k) { if (r[k] !== '' && r[k] != null && isFinite(Number(r[k]))) x[k] = Number(r[k]); });
       if (x.productId) { var p = data.products.filter(function (q) { return q.id === x.productId; })[0]; if (p) x.productName = p.name; }
+    });
+    Object.keys(data.catalogue).forEach(function (k) {
+      var c = data.catalogue[k];
+      c.rows.sort(function (a, b) { return a.row - b.row; });
+      // the template's lines may sit on other rows than js/catalogue.js says; the totals row is right below them in all three layouts
+      // (lines from row 900 on are products added from a PI that isn't her template: on screen only, not in the file)
+      var inFile = c.rows.filter(function (x) { return x.row < 900; });
+      if (c.templateFile && inFile.length) { c.firstRow = inFile[0].row; c.lastRow = inFile[inFile.length - 1].row; c.totalsRow = c.lastRow + 1; }
     });
     data.mailSync = feed.mailSync || null;   // "Check mail now": the request waiting for the mail computer, if any
     if (Array.isArray(feed.builds)) data.builds = feed.builds;
@@ -241,8 +282,9 @@
     }
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
     // signature of what the website uses (readAt changes on every read)
-    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || [],
+    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.openSaleMonths || null, feed.deskOrders || [], feed.archived || [],
       feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || [],
+      feed.piFiles || [], feed.deskProducts || [],
       // not watchSeenMs: it changes every minute and would redraw the screen each time
       feed.mailSync ? [feed.mailSync.pending, feed.mailSync.request] : null]);
     return feed;

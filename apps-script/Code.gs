@@ -1,5 +1,5 @@
 /**
- * @OnlyCurrentDoc
+ * (No @OnlyCurrentDoc: the PI files are saved to Google Drive, in a "Kiddough PIs" folder of the account that deploys this.)
  *
  * KidDough reorder desk: the link between this Google Sheet and the website.
  *
@@ -18,6 +18,9 @@
  *     Desk replies           replies typed on the website; the mail pipeline saves each one as a Gmail draft
  *     Supplier catalogue     one row per line of a supplier's PI (carton size, CBM, price); the desk can edit it
  *     PO builds              PO and suggested PI quantities saved from the Build order screen
+ *     PI files               every PI uploaded on the website, saved in Google Drive (Kiddough PIs / supplier), with its link;
+ *                            the newest one marked "Template" is what Build order fills for that supplier
+ *     Desk products          products added on the website (Products and rules), with pack size and price
  *
  *   "Check mail now" on the Mails screen: kept in the script properties (not a tab). The mail computer
  *   (mail-pipeline/watch.py) asks for ?only=mailsync every minute and runs the mail fetch and sync when asked.
@@ -30,7 +33,7 @@
  *   3. Deploy → New deployment → type "Web app". Execute as: Me. Who has access: Anyone.
  *      Copy the web app URL (it ends in /exec) into the Worker as SHEET_URL.
  * After editing this file later: Deploy → Manage deployments → edit (pencil) → Version: New version → Deploy.
- * The URL stays the same.
+ * The URL stays the same. If Google asks to authorize again (for example for Google Drive), allow it.
  */
 
 // Only used if there is no TOKEN script property (step 2 above).
@@ -50,8 +53,11 @@ const TABS = {
   mails: 'Desk mails',                       // written by the mail pipeline (mail-pipeline/sync.py), read by the Mails screen
   replies: 'Desk replies',                   // replies typed on the website; the mail pipeline saves each as a Gmail draft
   catalogue: 'Supplier catalogue',           // one row per line of a supplier's PI: carton size, CBM, price (tools/import_catalogue.py)
-  builds: 'PO builds'                        // PO / suggested PI quantities saved from the Build order screen
+  builds: 'PO builds',                       // PO / suggested PI quantities saved from the Build order screen
+  piFiles: 'PI files',                       // PIs uploaded on the website, saved in Google Drive
+  deskProducts: 'Desk products'              // products added on the website
 };
+const DRIVE_FOLDER = 'Kiddough PIs';
 
 // Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
 // H, I and N hold her formulas: this script never writes to them.
@@ -74,6 +80,9 @@ const REPLY_HEAD = ['Reply id', 'Mail id', 'To', 'Cc', 'Subject', 'Body', 'Reque
 const CAT_HEAD = ['Supplier', 'PI row', 'No', 'Item', 'Description', 'ASIN', 'Product id', 'Qty per carton', 'Pieces per our unit',
   'Carton size', 'CBM per carton', 'N.W', 'G.W', 'Unit price USD', 'Note'];
 const BUILD_HEAD = ['Build id', 'Supplier', 'Saved on', 'Saved by', 'PO no', 'PI no', 'Lines', 'Totals', 'Status'];
+const PIFILE_HEAD = ['File id', 'Supplier id', 'Supplier', 'PI no', 'Order id', 'File name', 'Drive link', 'Template', 'Saved on', 'Saved by'];
+const PRODUCT_HEAD = ['Product id', 'Supplier id', 'Supplier', 'Item (column C)', 'ASIN', 'Pack / carton qty', 'Round to', 'Price USD',
+  'Minimum', 'Added on', 'Added by'];
 
 // =====================================================================================
 // Reading
@@ -90,6 +99,8 @@ function doGet(e) {
       return reply({ ok: true, mailSync: mailSyncState_() });
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    // ?only=file&id=…: one PI file from Google Drive (only files listed in the PI files tab), for Build order's downloads
+    if (e.parameter.only === 'file') return reply(piFileContent(ss, e.parameter.id));
 
     const planning = firstColumns(tab(ss, TABS.planning), 13);
     const sales = firstColumns(tab(ss, TABS.sales), 9);
@@ -100,9 +111,11 @@ function doGet(e) {
     const idx = wanted.map(function (h) { return head.indexOf(h); });
     const lost = wanted.filter(function (h, i) { return idx[i] < 0; });
     if (lost.length) throw new Error('The "' + TABS.amazon + '" tab has no column called: ' + lost.join(', ') + '.');
+    // optional, for the sale history on the website: 7 and 60 days (columns 5 and 6 of each row, blank if missing)
+    const extra = ['units-shipped-t7', 'units-shipped-t60'].map(function (h) { return head.indexOf(h); });
     const amazon = amazonValues.slice(1)
       .filter(function (r) { return r[idx[1]]; })
-      .map(function (r) { return idx.map(function (i) { return r[i]; }); });
+      .map(function (r) { return idx.concat(extra).map(function (i) { return i < 0 ? '' : r[i]; }); });
 
     const os = tab(ss, TABS.openSale);
     const last = os.getLastRow();
@@ -115,6 +128,7 @@ function doGet(e) {
     }
 
     const tz = ss.getSpreadsheetTimeZone();
+    const openSaleMonths = openSaleByMonth(os, tz);
     return reply({
       ok: true,
       title: ss.getName(),
@@ -124,6 +138,7 @@ function doGet(e) {
       sales: sales,
       amazon: amazon,
       openSale: openSale,
+      openSaleMonths: openSaleMonths,
       deskOrders: readDeskOrders(ss, tz),
       archived: readArchivedIds(ss),
       mails: readMails(ss),
@@ -132,12 +147,44 @@ function doGet(e) {
       replies: readTable(ss, TABS.replies, REPLY_HEAD, ['id', 'mailId', 'to', 'cc', 'subject', 'body', 'by', 'on', 'status', 'note', 'doneOn']),
       catalogue: readTable(ss, TABS.catalogue, CAT_HEAD, ['supplier', 'row', 'no', 'item', 'desc', 'asin', 'productId', 'perCarton',
         'piecesPerUnit', 'cartonSize', 'cbm', 'nw', 'gw', 'price', 'note']),
+      piFiles: readTable(ss, TABS.piFiles, PIFILE_HEAD, ['id', 'supplierId', 'supplier', 'piNo', 'orderId', 'fileName', 'url', 'template', 'savedOn', 'savedBy']),
+      deskProducts: readTable(ss, TABS.deskProducts, PRODUCT_HEAD, ['id', 'supplierId', 'supplier', 'name', 'asin', 'cartonQty', 'roundTo', 'priceUsd',
+        'minQty', 'addedOn', 'addedBy']),
       builds: readTable(ss, TABS.builds, BUILD_HEAD, ['id', 'supplier', 'savedOn', 'savedBy', 'poNo', 'piNo', 'lines', 'totals', 'status'])
         .map(function (b) { b.lines = parseJson(b.lines, []); b.totals = parseJson(b.totals, {}); return b; })
     });
   } catch (err) {
     return reply({ ok: false, error: String(err && err.message || err) });
   }
+}
+
+// "Daily Open Sale": one column per day, a date in row 1 (the monthly total columns between them have text there).
+// Adds the days up by calendar month, for each code in column B: { months: ['2026-08', …], days: [31, …], rows: [[code, [qty, …]], …] }.
+// days = how many day columns that month has so far, so a month still running can be shown as part of a month.
+function openSaleByMonth(sh, tz) {
+  const lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+  if (lastRow < 2 || lastCol < 3) return null;
+  const head = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const months = [], days = [], colMonth = [];
+  head.forEach(function (h, c) {
+    if (!(h instanceof Date) || c < 2) { colMonth.push(-1); return; }
+    const key = Utilities.formatDate(h, tz, 'yyyy-MM');
+    let m = months.indexOf(key);
+    if (m < 0) { months.push(key); days.push(0); m = months.length - 1; }
+    days[m]++;
+    colMonth.push(m);
+  });
+  if (!months.length) return null;
+  const vals = sh.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  const rows = [];
+  vals.forEach(function (r) {
+    const code = String(r[1] || '').trim();
+    if (!code) return;
+    const sums = months.map(function () { return 0; });
+    r.forEach(function (v, c) { const m = colMonth[c]; if (m >= 0 && typeof v === 'number' && isFinite(v)) sums[m] += v; });
+    rows.push([code, sums.map(function (x) { return Math.round(x * 10) / 10; })]);
+  });
+  return { months: months, days: days, rows: rows };
 }
 
 function readDeskOrders(ss, tz) {
@@ -225,6 +272,8 @@ function doPost(e) {
     else if (body.action === 'replyStatus') out = replyStatus(ctx, body);
     else if (body.action === 'setCatalogue') out = setCatalogue(ctx, body);
     else if (body.action === 'saveBuild') out = saveBuild(ctx, body);
+    else if (body.action === 'savePiFile') out = savePiFile(ctx, body);
+    else if (body.action === 'addProduct') out = addProduct(ctx, body);
     else if (body.action === 'requestMailSync') out = requestMailSync(ctx, body);
     else if (body.action === 'mailSyncStatus') out = mailSyncStatus(ctx, body);
     else throw new Error('Unknown change "' + body.action + '".');
@@ -341,9 +390,22 @@ function replyStatus(ctx, b) {
 // Without replace, rows already in the tab are kept as the desk edited them.
 function setCatalogue(ctx, b) {
   need(b, ['supplier', 'rows']);
+  // templateFileId: the PI these lines were read from is her template in Build order from now on (checked before anything changes)
+  const pf = b.templateFileId ? ctx.ss.getSheetByName(TABS.piFiles) : null;
+  const pfRow = pf ? findRow(pf, 1, b.templateFileId) : 0;
+  if (b.templateFileId && !pfRow) throw new Error('The PI file ' + b.templateFileId + ' is not in the PI files tab.');
   const sh = ensureTab(ctx.ss, TABS.catalogue, CAT_HEAD, [1, 3, 6, 7, 10]);
   const last = sh.getLastRow();
-  const rows = last >= 2 ? sh.getRange(2, 1, last - 1, CAT_HEAD.length).getValues() : [];
+  let rows = last >= 2 ? sh.getRange(2, 1, last - 1, CAT_HEAD.length).getValues() : [];
+  let dropped = 0;
+  // replaceAll (a new PI became the supplier's template): her old lines go, the PI's lines take their place
+  if (b.replaceAll) {
+    const keep = rows.filter(function (r) { return String(r[0]) !== String(b.supplier); });
+    dropped = rows.length - keep.length;
+    if (last >= 2) sh.getRange(2, 1, last - 1, CAT_HEAD.length).clearContent();
+    rows = keep;
+    b.replace = true;
+  }
   const at = {};
   rows.forEach(function (r, i) { at[String(r[0]) + '|' + String(r[1])] = i; });
   let added = 0, replaced = 0;
@@ -355,8 +417,100 @@ function setCatalogue(ctx, b) {
     else if (b.replace) { rows[at[k]] = vals; replaced++; }
   });
   if (rows.length) sh.getRange(2, 1, rows.length, CAT_HEAD.length).setValues(rows);
-  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.catalogue, b.supplier, '', '', added + ' added, ' + replaced + ' replaced']);
-  return { added: added, replaced: replaced };
+  if (pfRow) {
+    pf.getRange(pfRow, 8).setValue('Template');
+    ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.piFiles, b.templateFileId, 'H' + pfRow, '', 'Template']);
+  }
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.catalogue, b.supplier, '', dropped ? dropped + ' old lines' : '', added + ' added, ' + replaced + ' replaced']);
+  return { added: added, replaced: replaced, dropped: dropped };
+}
+
+// A PI uploaded on the website (New order, or Update PI on Open orders): saved in Google Drive under
+// Kiddough PIs / <supplier>, and listed in the PI files tab. template: Build order fills this file for the supplier from now on.
+function savePiFile(ctx, b) {
+  need(b, ['supplier', 'supplierId', 'fileName', 'data']);
+  const folder = driveFolder_([DRIVE_FOLDER, String(b.supplier)]);
+  const blob = Utilities.newBlob(Utilities.base64Decode(b.data), b.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b.fileName);
+  const file = folder.createFile(blob);
+  if (b.piNo) file.setDescription('PI ' + b.piNo + (b.orderId ? ', order ' + b.orderId : '') + ', saved from the reorder desk by ' + ctx.who);
+  const sh = ensureTab(ctx.ss, TABS.piFiles, PIFILE_HEAD, [1, 4, 5]);
+  sh.appendRow([file.getId(), b.supplierId, b.supplier, b.piNo || '', b.orderId || '', b.fileName, file.getUrl(), b.template ? 'Template' : '', stamp(ctx), ctx.who]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.piFiles, b.piNo || b.fileName, 'row ' + sh.getLastRow(), '', file.getUrl()]);
+  return { fileId: file.getId(), url: file.getUrl() };
+}
+
+// The folder path under My Drive, made where missing.
+function driveFolder_(names) {
+  let folder = DriveApp.getRootFolder();
+  names.forEach(function (n) {
+    const it = folder.getFoldersByName(n);
+    folder = it.hasNext() ? it.next() : folder.createFolder(n);
+  });
+  return folder;
+}
+
+function piFileContent(ss, id) {
+  const known = readTable(ss, TABS.piFiles, PIFILE_HEAD, ['id']).some(function (r) { return String(r.id) === String(id || ''); });
+  if (!id || !known) return { ok: false, error: 'No such file in the PI files tab.' };
+  const file = DriveApp.getFileById(id);
+  return { ok: true, name: file.getName(), data: Utilities.base64Encode(file.getBlob().getBytes()) };
+}
+
+// A product added on Products and rules: a new row at the end of the supplier's rows in "Final Manage Inventory"
+// (and in "Copy of Final Manage Inventory", where the sales are), with the formulas of the row above copied down;
+// and a row in Desk products with what only the website uses (pack size, price).
+function addProduct(ctx, b) {
+  need(b, ['productId', 'supplierId', 'supplier', 'name']);
+  const sec = section(ctx.ss, b.supplier);
+  const want = norm(b.name);
+  if (sec.rows.some(function (row) { return norm(sec.values[row - 1][COL.item - 1]) === want; })) {
+    throw new Error('"' + b.name + '" is already under ' + b.supplier + ' in ' + TABS.planning + '.');
+  }
+  const typed = {};
+  typed[COL.item] = String(b.name).trim();
+  if (b.asin) typed[4] = String(b.asin).trim();
+  if (b.monthly != null && b.monthly !== '') typed[5] = num(b.monthly);
+  typed[COL.lucknow] = 0;
+  const planRow = insertBelow_(ctx, sec.sh, sec.rows[sec.rows.length - 1], typed);
+
+  let salesRow = null;
+  const sales = ctx.ss.getSheetByName(TABS.sales);
+  if (sales && sales.getLastRow() >= 2) {
+    const first = sec.values[sec.rows[0] - 1][COL.supplier - 1];
+    const col = sales.getRange(1, 1, sales.getLastRow(), 1).getValues();
+    let lastOf = 0;
+    col.forEach(function (r, i) { if (norm(r[0]) === norm(first)) lastOf = i + 1; });
+    if (lastOf) {
+      const t2 = {}; t2[3] = String(b.name).trim(); if (b.asin) t2[4] = String(b.asin).trim();
+      salesRow = insertBelow_(ctx, sales, lastOf, t2);
+    }
+  }
+
+  const sh = ensureTab(ctx.ss, TABS.deskProducts, PRODUCT_HEAD, [1, 5]);
+  if (findRow(sh, 1, b.productId)) throw new Error('A product with id ' + b.productId + ' is already in Desk products.');
+  sh.appendRow([b.productId, b.supplierId, b.supplier, String(b.name).trim(), b.asin || '', num(b.cartonQty) || '', num(b.roundTo) || '',
+    num(b.priceUsd) || '', num(b.minQty) || '', stamp(ctx), ctx.who]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.planning, b.name, 'row ' + planRow, '', 'new product']);
+  return { row: planRow, salesRow: salesRow };
+}
+
+// A new row under `row`: the row's supplier columns (A, B) and formulas copied, then the typed values (column number → value).
+// Typed values never go over a formula.
+function insertBelow_(ctx, sh, row, typed) {
+  const width = sh.getLastColumn();
+  sh.insertRowAfter(row);
+  const src = sh.getRange(row, 1, 1, width), dst = sh.getRange(row + 1, 1, 1, width);
+  const f = src.getFormulasR1C1()[0], v = src.getValues()[0];
+  const out = dst.getValues()[0];
+  for (let c = 0; c < width; c++) {
+    if (f[c]) out[c] = f[c];
+    else if (c < 2) out[c] = v[c];          // supplier name, from
+    else out[c] = '';
+  }
+  Object.keys(typed).forEach(function (k) { const c = Number(k) - 1; if (!f[c]) out[c] = typed[k]; });
+  dst.setFormulasR1C1([out.map(function (x, c) { return f[c] ? x : ''; })]);
+  out.forEach(function (x, c) { if (!f[c] && x !== '' && x != null) sh.getRange(row + 1, c + 1).setValue(x); });
+  return row + 1;
 }
 
 // From the Build order screen: a PO / suggested PI, saved so PO, suggested PI and confirmed PI can be compared later.
