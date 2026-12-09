@@ -964,8 +964,12 @@
           '</ul></details>' : '') + '</div>';
     }
     if (!API.writes || sup.origin !== 'China') return '';
-    if (!supplierFolder(sup.id)) return '<p class="note-line">No Google Drive folder: set ' + esc(firstName(sup)) + '\'s folder in Products and rules, Order folders, to link one.</p>';
     if (S.linkingFolder !== o.id) return '<div class="folder-line"><span class="note-line">No Google Drive folder linked.</span> <button type="button" class="btn small" data-act="folder-link" data-id="' + esc(o.id) + '">Link folder</button></div>';
+    var pasteBox = '<div class="folder-line"><label class="field grow">' + (supplierFolder(sup.id) ? 'Or paste the folder\'s link' : 'Paste the link of this order\'s folder in Google Drive') +
+      '<input type="text" id="fl-link-' + esc(o.id) + '" placeholder="https://drive.google.com/drive/folders/…"></label>' +
+      '<button type="button" class="btn small primary" data-act="folder-link-save" data-id="' + esc(o.id) + '">Link</button>' +
+      '<button type="button" class="btn small quiet" data-act="folder-link-cancel">Cancel</button></div>';
+    if (!supplierFolder(sup.id)) return pasteBox;
     var L = S.folderLists[sup.id];
     if (!L || L.loading) return '<p class="note-line">Reading ' + esc(firstName(sup)) + '\'s folders…</p>';
     if (L.error) return '<p class="error">' + esc(L.error) + '</p>';
@@ -976,7 +980,7 @@
       free.map(function (f) { return '<option value="' + esc(f.id) + '"' + (guess && guess.id === f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>'; }).join('') + '</select></label>' +
       '<button type="button" class="btn small primary" data-act="folder-link-save" data-id="' + esc(o.id) + '">Link</button>' +
       '<button type="button" class="btn small quiet" data-act="folder-link-cancel">Cancel</button>' +
-      (guess ? '<span class="note-line">' + esc(guess.name) + ' is named for this order: check it is the right one.</span>' : '') + '</div>';
+      (guess ? '<span class="note-line">' + esc(guess.name) + ' is named for this order: check it is the right one.</span>' : '') + '</div>' + pasteBox;
   }
   async function loadFolderList(supId) {
     S.folderLists[supId] = { loading: true }; renderOrders();
@@ -992,10 +996,21 @@
     renderOrders();
   }
   async function linkFolder(id) {
-    var o = S.ordersById[id], sel = document.getElementById('fl-pick-' + id);
-    if (!o || !sel || !sel.value) { toast('Pick the folder first.'); return; }
-    var f = ((S.folderLists[o.supplier] || {}).folders || []).filter(function (x) { return x.id === sel.value; })[0];
-    var before = JSON.parse(JSON.stringify(o)), patch = { folder: sel.value, log: (o.log || []).concat(['Linked to the Drive folder ' + (f ? f.name : sel.value)]) };
+    var o = S.ordersById[id], sel = document.getElementById('fl-pick-' + id), link = document.getElementById('fl-link-' + id);
+    if (!o) return;
+    var fid = '', f = null;
+    if (link && link.value.trim()) {                     // a pasted link wins over the list
+      fid = folderId(link.value);
+      if (!fid) { toast('That is not a Google Drive folder link.'); return; }
+      try { f = await API.driveRead('folder', fid); } catch (e) { toast('Could not open that folder: ' + e.message); return; }
+    } else if (sel && sel.value) {
+      fid = sel.value;
+      f = ((S.folderLists[o.supplier] || {}).folders || []).filter(function (x) { return x.id === fid; })[0];
+    }
+    if (!fid) { toast('Pick the folder, or paste its link.'); return; }
+    var other = S.data.orders.filter(function (x) { return x.folder === fid && x.id !== id; })[0];
+    if (other) { toast((f ? f.name : 'That folder') + ' is already the folder of ' + orderLabel(other) + '.'); return; }
+    var before = JSON.parse(JSON.stringify(o)), patch = { folder: fid, log: (o.log || []).concat(['Linked to the Drive folder ' + (f ? f.name : fid)]) };
     try {
       await API.updateOrder(id, patch, before);
       Object.assign(o, patch); S.linkingFolder = null; renderOrders();

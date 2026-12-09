@@ -103,3 +103,22 @@ When a supplier's mail (linked to an order or a new PI) has an .xlsx in their PI
 - **filed**: linked to an order or number, nothing to update.
 - **needs review**: about the desk's work but no order, PI, AWB or Amazon number was found, or a PI number isn't in order tracking, or two PI numbers disagree.
 - **ignored**: not about suppliers, shipping, payments, stock, deliveries or returns.
+
+## Amazon return requests → the orders sheet (returns_sync.py)
+
+Each "Return authorisation notification for Order …" mail becomes a row at the top of the orders sheet's **Return** tab
+(row 3, under the note), filled from the order's row in the **orders** tab: A–C, E–I, J (orders J then K), L (orders N),
+Q, R, D as a Seller Central link, K "Open", and M = Amazon's return reason, then the customer's comment. N and O are
+left for the team. Refund, SAFE-T and courier mails make no rows. Each mail is logged in a **Return log** tab.
+
+Set up once:
+1. In the orders Google Sheet: Extensions → Apps Script → new file `ReturnsSync.gs` with `apps-script/ReturnsSync.gs`.
+   Script properties: `TOKEN` = a long random text. Run `testReturnsSetup` once (it only reads). Deploy → New deployment →
+   Web app, Execute as: Me, Who has access: Anyone.
+2. In `.env` here: `ORDERS_SHEET_URL=` the /exec URL, `ORDERS_SHEET_TOKEN=` the same text as TOKEN.
+3. `py returns_sync.py` (dry run) lists what it would send; `--xlsx export.xlsx` shows the rows next to the team's own.
+4. `watch.py` runs `returns_sync.py --apply` after each mail sync. The first `--apply` run starts from that day, so returns
+   the team already logged by hand are not sent; an order already in the Return tab is skipped and noted in Return log.
+
+Optional: script property `ORDERS_COMMENT_COLUMN` (for example `Q`) adds the reason and comment on a new line in that
+column of the orders row. Off when empty: then the orders tab is only read.

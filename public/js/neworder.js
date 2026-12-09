@@ -198,7 +198,7 @@
     if (!out.length) return null;
     var dropped = old.filter(function (x) { return !used[x.row]; });
     var sum = Math.round(out.reduce(function (a, y) { return a + (y.amount || 0); }, 0) * 100) / 100;
-    return { rows: out, dropped: dropped, layout: H, total: totalRow || sum || null, lineSum: sum };
+    return { rows: out, dropped: dropped, layout: H, total: totalRow ? Math.round(totalRow * 100) / 100 : (sum || null), lineSum: sum };
   }
 
   // The catalogue lines to write: her lines stay on their template rows with the PI's numbers, and a new product added
@@ -241,6 +241,8 @@
       var rows = await root.XlsxFill.read(await file.arrayBuffer());
       var parsed = readPi(rows, s, cat);
       if (!parsed) throw new Error('No header row with an item column (Item, Description of goods) and a quantity column (Total QTY, QTY) in the first sheet.');
+      var other = supplierInFile(rows);
+      parsed.otherSupplier = other && other.id !== s.id ? other : null;
       parsed.number = piNumber(rows, cat, 15);
       parsed.date = piDate(rows, 15);
       parsed.changes = changes(parsed);
@@ -248,7 +250,7 @@
       N.parsed = parsed;
       N.number = parsed.number || '';
       N.add = {};
-      parsed.newItems.forEach(function (y) { N.add[y.row] = { on: false, name: clean(y.item).slice(0, 60), monthly: '' }; });
+      parsed.newItems.forEach(function (y) { N.add[y.row] = { on: false, name: clean(y.item).slice(0, 60), monthly: '', asin: y.asin || '' }; });
       N.piDate = parsed.date || '';
       N.piTotal = parsed.total != null ? String(parsed.total) : '';
       if (parsed.date && !N.etaTyped) N.eta = C.E.addMonths(parsed.date, s.leadMonths);
@@ -280,7 +282,48 @@
     }
     if (N && N.supplier === id) { N.foldersLoading = false; rerender(); }
   }
-  function folderById(id) { return ((N && N.folders) || []).filter(function (f) { return f.id === id; })[0]; }
+  function folderById(id) {
+    if (N && N.pasted && N.pasted.id === id) return N.pasted;
+    return ((N && N.folders) || []).filter(function (f) { return f.id === id; })[0];
+  }
+  // a Drive folder link (or a bare id) → the id
+  function linkId(v) {
+    v = String(v || '').trim();
+    var m = /\/folders\/([A-Za-z0-9_-]{10,})/.exec(v) || /[?&]id=([A-Za-z0-9_-]{10,})/.exec(v) || /^([A-Za-z0-9_-]{10,})$/.exec(v);
+    return m ? m[1] : '';
+  }
+  // The order folder's link pasted by the desk: its name and the folder it is in are read (read only)
+  async function pasteFolder(v) {
+    var id = linkId(v), supId = N.supplier;
+    N.pasteErr = null; N.pasted = null;
+    if (!v.trim()) { rerender(); return; }
+    if (!id) { N.pasteErr = 'That is not a Google Drive folder link.'; rerender(); return; }
+    N.pasting = true; rerender();
+    try {
+      var f = await C.API.driveRead('folder', id);
+      if (!N || N.supplier !== supId) return;
+      N.pasted = { id: f.id, name: f.name, url: f.url || ('https://drive.google.com/drive/folders/' + f.id), parentId: f.parentId, parentName: f.parentName };
+      N.folder = f.id;
+      N.remember = !parentFolder(supId) && !!f.parentId && !wrongPlace(N.pasted, sup(supId));
+    } catch (e) { if (N) N.pasteErr = 'Could not open that folder: ' + e.message; }
+    if (N) { N.pasting = false; rerender(); }
+  }
+  // another supplier whose name (first name or company) is in the folder's own folder name, and this one's isn't
+  function wrongPlace(f, s) {
+    var words = function (x) { return low(x.name).replace(/[()]/g, ' ').split(/\s+/).filter(function (w) { return w.length > 2; }); };
+    var p = low(f.parentName || '');
+    if (!p || words(s).some(function (w) { return p.indexOf(w) >= 0; })) return null;
+    return S().data.suppliers.filter(function (x) { return x.id !== s.id && words(x).some(function (w) { return p.indexOf(w) >= 0; }); })[0] || null;
+  }
+  // the PI's company (top rows) against the suppliers' names: "Jiacheng", "Xiuyuan", "Jinlang", "Elsa Baby"
+  function supplierInFile(rows) {
+    var top = low((rows.slice(0, 8) || []).map(function (r) { return (r || []).join(' '); }).join(' '));
+    var hit = S().data.suppliers.filter(function (s) {
+      var m = /\(([^)]+)\)/.exec(s.name || '');
+      return m && low(m[1]).split(/\s+/).some(function (w) { return w.length > 3 && top.indexOf(w) >= 0; });
+    });
+    return hit.length === 1 ? hit[0] : null;
+  }
 
   // For Update PI: the PI date and total of a file, read the same way as here
   function facts(rows, supplierId) {
@@ -318,6 +361,8 @@
     if (N.reading) html += '<p class="note-line">Reading ' + esc(N.fileName) + '…</p>';
     if (N.error) html += '<p class="error">' + esc(N.error) + '</p>';
     var P = N.parsed;
+    if (P && P.otherSupplier) html += '<p class="note-line warn">This PI looks like ' + esc(P.otherSupplier.name) + '\'s (her company name is at the top of the file), but ' +
+      esc(s.name) + ' is picked. <button type="button" class="btn small" data-act="no-switch" data-sup="' + esc(P.otherSupplier.id) + '">Read it as ' + esc(C.firstName(P.otherSupplier)) + '\'s PI</button></p>';
     if (P) {
       var lines = orderLines();
       html += folderHTML(s) + '<div class="no-fields">' +
@@ -344,9 +389,13 @@
             return '<div class="no-new-row"><label class="check"><input type="checkbox" data-no-add="' + y.row + '"' + (a.on ? ' checked' : '') + '> Add</label>' +
               '<label class="field grow">Name (column C)<input type="text" data-no-name="' + y.row + '" value="' + esc(a.name) + '"></label>' +
               '<label class="field">Sale a month (estimate)<input type="number" min="0" step="1" data-no-monthly="' + y.row + '" value="' + esc(a.monthly) + '"></label>' +
+              '<label class="field">ASIN or temporary ID<input type="text" data-no-asin="' + y.row + '" value="' + esc(a.asin) + '" placeholder="optional"></label>' +
               '<span class="sub">PI: ' + esc(y.item) + (y.asin ? ', ' + esc(y.asin) : '') + ', ' + C.fmt(y.fileQty) + ' pcs' +
                 (y.perCarton ? ', ' + y.perCarton + ' per carton' : '') + (y.cbm ? ', ' + y.cbm + ' CBM per carton' : '') + (y.price ? ', $' + y.price : '') + '</span></div>';
-          }).join('') + '</div>';
+          }).join('') + '</div>' +
+          (P.newItems.some(function (y) { return !N.add[y.row].asin; })
+            ? '<p class="note-line">No ASIN yet? <button type="button" class="btn small quiet" data-act="no-tempids">Give temporary IDs</button> (like TMP-' + esc(s.id.toUpperCase()) +
+              '-1) to the ticked ones without one, so you can find them in the sheet; put the real ASIN in column B when Amazon gives it.</p>' : '');
       }
 
       if (cat) {
@@ -385,16 +434,29 @@
   function folderHTML(s) {
     var h = '<h3>Order folder in Google Drive</h3>';
     if (!C.API.writes) return h + '<p class="note-line">Linking the order\'s Drive folder needs the live sheet (the site through the Worker). The order is made without one.</p>';
-    if (!parentFolder(s.id)) return h + '<p class="note-line warn">' + esc(C.firstName(s)) + '\'s folder in Direct imports is not set yet (Products and rules, Order folders). The order is made without a folder; link it later from the order.</p>';
-    if (N.foldersLoading) return h + '<p class="note-line">Reading ' + esc(C.firstName(s)) + '\'s folders…</p>';
-    if (N.folderErr) return h + '<p class="error">' + esc(N.folderErr) + '</p><button type="button" class="btn quiet" data-act="no-folders">Try again</button>';
+    var paste = '<div class="no-fields"><label class="field grow">' + (parentFolder(s.id) ? 'Or paste the order folder\'s link' : 'Paste the link of the folder you made for this order') +
+      '<input type="text" data-no="folderLink" value="' + esc(N.folderLink || '') + '" placeholder="https://drive.google.com/drive/folders/…"></label></div>' +
+      (N.pasting ? '<p class="note-line">Opening the folder…</p>' : '') + (N.pasteErr ? '<p class="error">' + esc(N.pasteErr) + '</p>' : '');
+    var picked = function () {
+      var f = folderById(N.folder);
+      if (!f) return '';
+      return '<p class="note-line">The PI is added to <a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>' + (f.parentName ? ' (in ' + esc(f.parentName) + ')' : '') +
+        ', and mail documents for this order go there too.</p>' +
+        (N.pasted && N.pasted.id === f.id && wrongPlace(f, s) ? '<p class="note-line warn">' + esc(f.name) + ' is in ' + esc(f.parentName) + ', which looks like ' +
+          esc(wrongPlace(f, s).name) + '\'s folder, not ' + esc(C.firstName(s)) + '\'s. Check the link.</p>' : '') +
+        (N.pasted && N.pasted.id === f.id && f.parentId && f.parentId !== parentFolder(s.id)
+          ? '<label class="check"><input type="checkbox" data-no="remember"' + (N.remember ? ' checked' : '') + '> Remember <b>' + esc(f.parentName) + '</b> as ' + esc(C.firstName(s)) +
+            '\'s folder in Direct imports, so her next orders\' folders are listed here' + (parentFolder(s.id) ? ' (instead of the one set now)' : '') + '</label>' : '');
+    };
+    if (!parentFolder(s.id)) return h + paste + picked();
+    if (N.foldersLoading) return h + '<p class="note-line">Reading ' + esc(C.firstName(s)) + '\'s folders…</p>' + paste + picked();
+    if (N.folderErr) return h + '<p class="error">' + esc(N.folderErr) + '</p><button type="button" class="btn quiet" data-act="no-folders">Try again</button>' + paste + picked();
     var list = N.folders || [];
-    if (!list.length) return h + '<p class="note-line warn">No folder in ' + esc(C.firstName(s)) + '\'s Direct imports folder yet. Make the order\'s folder in Drive, then <button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></p>';
-    var f = folderById(N.folder);
+    if (!list.length) return h + '<p class="note-line warn">No folder in ' + esc(C.firstName(s)) + '\'s Direct imports folder yet. Make the order\'s folder in Drive, then <button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></p>' + paste + picked();
     return h + '<div class="no-fields"><label class="field grow">Folder (newest first)<select data-no="folder"><option value="">Pick the folder you made for this order</option>' +
       list.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === N.folder ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') +
-      '</select></label><button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></div>' +
-      (f ? '<p class="note-line">The PI is added to <a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>, and mail documents for this order go there too.</p>' : '');
+      (N.pasted && !list.some(function (x) { return x.id === N.pasted.id; }) ? '<option value="' + esc(N.pasted.id) + '"' + (N.folder === N.pasted.id ? ' selected' : '') + '>' + esc(N.pasted.name) + ' (pasted link)</option>' : '') +
+      '</select></label><button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></div>' + paste + picked();
   }
 
   // the order's lines: products already on the site, plus the new ones ticked to add
@@ -438,7 +500,8 @@
     var fail = function (m) { err.textContent = m; };
     if (!number) return fail('Type the PI number.');
     if (!N.piDate) return fail('Type the PI date.');
-    if (canDrive(s.id) && N.folders && N.folders.length && !folder) return fail('Pick the order\'s folder in Google Drive.');
+    if (C.API.writes && !folder && (N.folderLink || (canDrive(s.id) && N.folders && N.folders.length)))
+      return fail(N.folderLink ? 'The pasted folder link could not be opened: fix it or clear it.' : 'Pick the order\'s folder in Google Drive, or paste its link.');
     var linked = S().data.orders.filter(function (o) { return folder && o.folder === folder.id; })[0];
     if (linked) return fail(folder.name + ' is already the folder of ' + C.firstName(sup(linked.supplier) || s) + '\'s ' + C.orderLabel(linked) + '.');
     if (!orderNo) return fail('Type the order (for example ' + (s.nextOrderNo ? C.ordinal(s.nextOrderNo) : '26th') + ').');
@@ -459,13 +522,20 @@
     var done = [];
     var step = function (t) { btn.textContent = t; };
     try {
+      // 0. the pasted folder's parent remembered as her folder in Direct imports (a shared setting, only if ticked)
+      if (folder && N.pasted && N.pasted.id === folder.id && N.remember && folder.parentId) {
+        step('Remembering ' + folder.parentName + '…');
+        await C.API.setSetting('folder:' + s.id, folder.parentId);
+        S().data.deskSettings = S().data.deskSettings || {}; S().data.deskSettings['folder:' + s.id] = folder.parentId;
+        done.push(folder.parentName + ' remembered as ' + C.firstName(s) + '\'s folder');
+      }
       // 1. new products
       var newIds = {};
       for (var i = 0; i < adds.length; i++) {
         var y = adds[i], a = N.add[y.row], pieces = y.piecesPerUnit || 1;
         var id = uniqueId(slug(a.name));
         step('Adding ' + a.name + '…');
-        var rec = { productId: id, supplierId: s.id, supplier: s.name, name: clean(a.name), asin: y.asin || '', monthly: num(a.monthly),
+        var rec = { productId: id, supplierId: s.id, supplier: s.name, name: clean(a.name), asin: clean(a.asin) || y.asin || '', monthly: num(a.monthly),
           cartonQty: y.perCarton ? Math.round(y.perCarton / pieces) : null, roundTo: y.perCarton ? Math.round(y.perCarton / pieces) : null,
           priceUsd: y.price ? Math.round(y.price * pieces * 100) / 100 : null };
         await C.API.addProduct(rec);
@@ -568,6 +638,19 @@
       }
       if (act === 'no-cancel') { N = null; rerender(); }
       if (act === 'no-folders' && N) loadFolders();
+      if (act === 'no-switch' && N && N.file) { var f0 = N.file; N = { supplier: el.dataset.sup }; rerender(); loadFolders(); readFile(f0); }
+      if (act === 'no-tempids' && N && N.parsed) {
+        var sid = N.supplier.toUpperCase(), used = {}, n = 0;
+        S().data.products.forEach(function (p) { if (p.asin) used[p.asin] = true; });
+        N.parsed.newItems.forEach(function (y) {
+          var a = N.add[y.row];
+          if (!a.on || a.asin) return;
+          do { n++; } while (used['TMP-' + sid + '-' + n]);
+          a.asin = 'TMP-' + sid + '-' + n; used[a.asin] = true;
+        });
+        if (!n) C.toast('Tick the products to add first: only ticked ones without an ASIN get one.');
+        rerender();
+      }
       if (act === 'no-create') create();
       if (act === 'ap-add') addProduct();
     });
@@ -578,6 +661,8 @@
       if (k === 'supplier') { N = { supplier: el.value }; rerender(); loadFolders(); }
       else if (k === 'file' && el.files && el.files[0]) readFile(el.files[0]);
       else if (k === 'folder') { N.folder = el.value; rerender(); }
+      else if (k === 'folderLink') { N.folderLink = el.value; pasteFolder(el.value); }
+      else if (k === 'remember') { N.remember = el.checked; }
       else if (k === 'piDate') { N.piDate = el.value; if (!N.etaTyped && el.value) N.eta = C.E.addMonths(el.value, sup(N.supplier).leadMonths); rerender(); }
       else if (k === 'useCat') { N[k] = el.checked; rerender(); }
       else if (el.dataset.noAdd) { N.add[el.dataset.noAdd].on = el.checked; rerender(); }
@@ -590,6 +675,7 @@
       if (k === 'eta') N.etaTyped = true;
       if (el.dataset.noName) N.add[el.dataset.noName].name = el.value;
       if (el.dataset.noMonthly) N.add[el.dataset.noMonthly].monthly = el.value;
+      if (el.dataset.noAsin) N.add[el.dataset.noAsin].asin = el.value;
     });
   }
 

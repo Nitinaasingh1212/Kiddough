@@ -75,7 +75,7 @@ def connect():
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
     cols = {r["name"] for r in db.execute("PRAGMA table_info(mails)")}
-    for col in ("return_status", "sender_kind"):        # added after the first version
+    for col in ("return_status", "sender_kind", "return_details"):        # added after the first version
         if col not in cols:
             db.execute(f"ALTER TABLE mails ADD COLUMN {col} TEXT")
     return db
@@ -113,11 +113,12 @@ def save_result(db, mail_id, r):
     db.execute(
         """UPDATE mails SET category = ?, supplier = ?, ref_type = ?, ref_value = ?, ref_link = ?, pi_number = ?,
                             pi_source = ?, status = ?, why = ?, found = ?, proposals = ?, classified_at = ?,
-                            return_status = ?, sender_kind = ?
+                            return_status = ?, sender_kind = ?, return_details = ?
            WHERE id = ?""",
         (r["category"], r["supplier"], r["ref"]["type"], r["ref"]["value"], r["ref"]["link"], r["pi_number"],
          r["pi_source"], r["status"], r["why"], json.dumps(r["found"]), json.dumps(r["proposals"]), now(),
-         r.get("return_status"), r.get("sender_kind"), mail_id))
+         r.get("return_status"), r.get("sender_kind"),
+         json.dumps(r["return_details"]) if r.get("return_details") else None, mail_id))
 
 
 def attachments_of(db, mail_id):

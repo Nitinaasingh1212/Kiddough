@@ -1,6 +1,7 @@
 """Keeps the website's Mails screen in step with the ops mailbox. Runs until you stop it (Ctrl+C or close the window).
 
-    py watch.py                     every 10 minutes: fetch new mail (read-only) and sync; every minute: replies → Gmail drafts
+    py watch.py                     every 10 minutes: fetch new mail (read-only), sync, and Amazon return requests → orders
+                                    sheet (returns_sync.py); every minute: replies → Gmail drafts
     py watch.py --every 5           fetch and sync every 5 minutes
     py watch.py --once              one round, then stop (for Task Scheduler or cron)
 
@@ -107,6 +108,8 @@ def main():
                 tell(cfg, req, "running")
             if time.time() - last_fetch >= a.every * 60 or a.once or req:
                 ok = step("run.py", "--days", "30") and step("sync.py", "--apply")
+                if ok:                         # its own step: a problem with the orders sheet never stops the mail sync
+                    step("returns_sync.py", "--apply")
                 if req:
                     handled = req.get("id")
                     if not ok:

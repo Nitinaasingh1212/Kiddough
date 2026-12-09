@@ -349,6 +349,60 @@ def ordinal(n):
 
 
 # ---------------------------------------------------------------- the whole mail
+# ------------------------------------------------------------ Amazon return requests
+# "Return authorisation notification for Order 404-…": a table of labels (Order Item, ASIN, Sku, Return Quantity,
+# Return Reason, and Customer's Comment when the customer typed one), then the values in the same order, one a line.
+# A comment can run over several lines, so each item is found by its ASIN line (the line after the item's title).
+AMAZON_ORDER_ID = re.compile(r"\b\d{3}-\d{7}-\d{7}\b")
+_RET_LABELS = {"order item": "item", "asin": "asin", "sku": "sku", "return quantity": "qty", "return reason": "reason",
+               "customer's comment": "comment", "customer comment": "comment", "customers comment": "comment"}
+_ASIN = re.compile(r"^B0[A-Z0-9]{8}$")
+
+
+def return_details(subject, body):
+    """The details of an Amazon return request mail, or None if it isn't one (or has no order ID).
+    {order_id, request_date, policy, items: [{item, asin, sku, qty, reason, comment}], reason, comment, awb, carrier}"""
+    if not re.search(r"return authori[sz]ation", subject or "", re.I):
+        return None
+    lines = [l.strip() for l in (body or "").splitlines() if l.strip()]
+
+    def after(label):
+        for i, l in enumerate(lines):
+            if l.lower().rstrip(": ") == label and i + 1 < len(lines):
+                return lines[i + 1]
+        return None
+
+    oid = AMAZON_ORDER_ID.search(after("order id") or "") or AMAZON_ORDER_ID.search(subject or "")
+    if not oid:
+        return None
+    norm = lambda l: l.lower().replace("’", "'").rstrip(": ")
+    start = next((i for i, l in enumerate(lines) if norm(l) == "order item"), None)
+    items, heads = [], []
+    if start is not None:
+        j = start
+        while j < len(lines) and norm(lines[j]) in _RET_LABELS:
+            heads.append(_RET_LABELS[norm(lines[j])])
+            j += 1
+        end = next((k for k in range(j, len(lines)) if lines[k].lower().startswith(("using your manage returns", "thank you"))), len(lines))
+        vals = lines[j:end]
+        at = [k - 1 for k in range(1, len(vals)) if _ASIN.match(vals[k])]       # where each item's title is
+        for n, s in enumerate(at):
+            chunk = vals[s:(at[n + 1] if n + 1 < len(at) else len(vals))]
+            it = {}
+            for h in heads:
+                if h == "comment":
+                    it["comment"] = "\n".join(chunk)                            # the rest, however many lines
+                    chunk = []
+                    break
+                it[h] = chunk.pop(0) if chunk else ""
+            items.append(it)
+    trk = re.search(r"Return Shipping Carrier:\s*(.*?)\s*Tracking Number:\s*(\S+)", body or "")
+    first = items[0] if items else {}
+    return {"order_id": oid.group(0), "request_date": after("return request date"), "policy": after("return policy check"),
+            "items": items, "reason": first.get("reason") or "", "comment": first.get("comment") or "",
+            "awb": trk.group(2) if trk else "", "carrier": trk.group(1) if trk else ""}
+
+
 def classify(mail, attachments, ref):
     """mail: dict with subject, body, from_name, from_addr, received (ISO), bulk.
     attachments: [{filename, text, text_note}]. Returns the fields that store.save_result writes."""
@@ -446,4 +500,5 @@ def classify(mail, attachments, ref):
     refinfo.pop("from_supplier", None)
     return {"category": category, "supplier": supplier or (who if kind else None), "ref": {k: refinfo.get(k) for k in ("type", "value", "link")},
             "pi_number": pi, "pi_source": pi_src, "status": status, "why": why, "found": found, "proposals": proposals,
-            "return_status": return_status, "sender_kind": kind}
+            "return_status": return_status, "sender_kind": kind,
+            "return_details": return_details(subject, mail.get("body")) if return_status == "Return requested" else None}

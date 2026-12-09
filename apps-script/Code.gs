@@ -455,13 +455,16 @@ function supplierFolderIds_(ss) {
   return ids;
 }
 
-// An order folder may only be one directly inside a supplier folder the desk set: nothing gets written anywhere else.
+// An order folder may only be one directly inside a supplier folder the desk set, or one the desk linked to an order
+// (its link pasted on New order / Link folder): nothing gets written anywhere else.
 function checkOrderFolder_(ss, folderId) {
   const parents = supplierFolderIds_(ss);
   const folder = DriveApp.getFolderById(folderId);
   const it = folder.getParents();
   while (it.hasNext()) if (parents[it.next().getId()]) return folder;
-  throw new Error('"' + folder.getName() + '" is not inside a supplier folder set on Products and rules, so nothing was saved there.');
+  const linked = readDeskOrders(ss, ss.getSpreadsheetTimeZone()).some(function (o) { return o.folder === folderId; });
+  if (linked) return folder;
+  throw new Error('"' + folder.getName() + '" is not inside a supplier folder set on Products and rules, nor linked to an order, so nothing was saved there.');
 }
 
 // Read only. what=folder: a folder's name. what=folders: the order folders in a supplier folder, newest first.
@@ -469,7 +472,10 @@ function checkOrderFolder_(ss, folderId) {
 function driveRead(ss, what, id) {
   if (!id || !/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, error: 'No folder id.' };
   try {
-    if (what === 'folder') return { ok: true, id: id, name: DriveApp.getFolderById(id).getName() };
+    if (what === 'folder') {             // a pasted link: its name, and the folder it is in (the supplier's folder)
+      const f = DriveApp.getFolderById(id), ps = f.getParents(), p = ps.hasNext() ? ps.next() : null;
+      return { ok: true, id: id, name: f.getName(), url: f.getUrl(), parentId: p ? p.getId() : '', parentName: p ? p.getName() : '' };
+    }
     if (what === 'folders') {
       if (!supplierFolderIds_(ss)[id]) return { ok: false, error: 'That folder is not a supplier folder set on Products and rules.' };
       const list = [], it = DriveApp.getFolderById(id).getFolders();
