@@ -938,3 +938,13 @@ function testFeed() {
   Logger.log(out.ok ? ('OK: ' + out.planning.length + ' planning rows, ' + out.amazon.length + ' Amazon rows, ' +
     out.openSale.length + ' open-sale rows, ' + out.deskOrders.length + ' desk orders') : ('Problem: ' + out.error));
 }
+
+// Run once from the editor after pasting this version: Google asks for Google Drive access (Allow), and the log shows
+// whether this account can open Sarah's folder in Direct imports. Reads only.
+function testDrive() {
+  const id = readSettings(SpreadsheetApp.getActiveSpreadsheet())['folder:sarah'] || '128hAzS5DMdr8vvgmDKe7TQgqh1VAnNFR';
+  const f = DriveApp.getFolderById(id), it = f.getFolders();
+  let n = 0;
+  while (it.hasNext() && n < 100) { it.next(); n++; }
+  Logger.log('Drive OK as ' + Session.getEffectiveUser().getEmail() + ': "' + f.getName() + '" has ' + n + ' order folders.');
+}
