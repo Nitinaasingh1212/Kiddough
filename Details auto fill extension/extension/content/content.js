@@ -299,7 +299,16 @@
 
   function armFromLink(event) {
     const a = event.target && event.target.closest ? event.target.closest('a[data-smartfill-letter]') : null;
-    if (!a || !hasRuntime()) return;
+    if (!a) return;
+    // After SmartFill is reloaded or updated, Chrome cuts off the copy running in tabs that were already open: the click
+    // would arm nothing and the bank form would open empty. Say so instead of opening it.
+    if (!hasRuntime() || !chrome.runtime.id) {
+      event.preventDefault();
+      event.stopPropagation();
+      notice('SmartFill was updated or reloaded, so this page lost touch with it. Refresh this page (F5), then click "' +
+        (a.textContent || 'Open HDFC form').trim() + '" again.', true);
+      return;
+    }
     const d = a.dataset;
     let order = null;
     try {
@@ -323,8 +332,10 @@
           from: window.location.hostname
         }
       });
+      notice('SmartFill: ready for the ' + (Number(d.smartfillLetter) === 2 ? '2nd' : '1st') + ' request letter. It fills the HDFC form when it opens in the new tab.');
     } catch (_err) {
-      // extension reloaded: the link still opens, just without the autofill
+      event.preventDefault();
+      notice('SmartFill was updated or reloaded, so this page lost touch with it. Refresh this page (F5), then click the button again.', true);
     }
   }
   document.addEventListener('click', armFromLink, true);
@@ -366,6 +377,18 @@
       }
     });
     if (!armed) return;                     // the usual case: nothing armed, don't wake the background
+    // Take it only on the form itself: the bank's link can pass through other pages (a login step) first, and those
+    // leave it armed for the page that shows the form. The form loads its questions after the page: wait up to 45 s.
+    const isForm = () => {
+      const det = FieldDetector.detectForm(document, { url: window.location.href, includeHidden: true });
+      return HdfcPlan ? HdfcPlan.isHdfcImportForm(det) : (det.fields || []).filter((f) => f.supported).length > 0;
+    };
+    let ready = false;
+    for (let i = 0; i < 45 && !ready; i++) {
+      ready = isForm();
+      if (!ready) await sleep(1000);
+    }
+    if (!ready) return;
     const res = await new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage({ type: 'TAKE_PENDING_AUTOFILL', url: window.location.href }, (r) => {
@@ -378,6 +401,7 @@
     if (!res || !res.ok || !res.pending) return;
     const p = res.pending;
     const what = (p.letter === 2 ? '2nd' : '1st') + ' request letter' + (p.supplierName ? ' for ' + p.supplierName : '') + (p.pi ? ' (PI ' + p.pi + ')' : '');
+    notice('SmartFill: filling the ' + what + '…');
     if (!res.profile) {
       notice('SmartFill: no profile found for the ' + what + '. Name one "Request letter ' + p.letter + '" (or "' +
         (p.supplierName ? p.supplierName.split(' ')[0] + ' ' : '') + 'request letter ' + p.letter + '") in the SmartFill dashboard. ' +
@@ -389,18 +413,6 @@
     o.partPayment = p.letter === 2 ? 'Yes' : 'No';
     if (!o.pi && p.pi) o.pi = p.pi;
     letterContext = { letter: p.letter === 2 ? 2 : 1, order: o };
-    // the form loads its questions after the page: wait (up to 30 s) until fields show up
-    let fields = 0;
-    for (let i = 0; i < 30; i++) {
-      const det = FieldDetector.detectForm(document, { url: window.location.href, includeHidden: true });
-      fields = (det.fields || []).filter((f) => f.supported).length;
-      if (fields > 0) break;
-      await sleep(1000);
-    }
-    if (!fields) {
-      notice('SmartFill: the form did not load its fields, so nothing was filled. Use the SmartFill button once the form shows.', true);
-      return;
-    }
     await sleep(800);   // let the last questions render
     ensureObserver();
     const out = await letterFill();

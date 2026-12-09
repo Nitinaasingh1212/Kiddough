@@ -76,8 +76,10 @@ async function takePending(senderUrl) {
     await chrome.storage.local.remove(PENDING_KEY);
     return null;
   }
-  // not the form the button opened (another site, or the bank's login page first): leave it armed
-  if (!here || (wanted && (here.host !== wanted.host || here.path !== wanted.path))) return null;
+  // not the bank's site (another tab): leave it armed. Any page on the form's site takes it, because the bank's link
+  // can move on to another address (a login step, or the form's own page) before the form shows.
+  const sameSite = (a, b) => a === b || (/(^|\.)wooqer\.com$/.test(a) && /(^|\.)wooqer\.com$/.test(b));
+  if (!here || (wanted && !sameSite(here.host, wanted.host))) return null;
   await chrome.storage.local.remove(PENDING_KEY);
   return pending;
 }
