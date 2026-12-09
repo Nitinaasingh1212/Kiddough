@@ -15,7 +15,9 @@
     AutofillEngine,
     CompatibilityReport,
     Storage,
-    PreviewUI
+    PreviewUI,
+    HdfcPlan,
+    DomUtils
   } = SmartFill;
 
   const { SAFETY, CONFIDENCE } = Constants || {
@@ -31,6 +33,37 @@
 
   // Set when this tab was opened from a "request letter" button: the profile chosen for it, used instead of the active one
   let profileOverride = null;
+  // and the letter's numbers from the reorder desk: { letter: 1|2, order: {...} }
+  let letterContext = null;
+
+  /** On the HDFC import form: keep only the questions KidDough fills, each with its answer (fixed, the order's, or the profile's). */
+  function applyHdfcPlan(detection, matches, profile) {
+    if (!HdfcPlan || !HdfcPlan.isHdfcImportForm(detection)) return { detection, matches };
+    const letter = letterContext ? letterContext.letter : null;
+    const order = letterContext ? letterContext.order : null;
+    const byId = new Map(matches.map((m) => [m.fieldId, m]));
+    const fields = [];
+    const kept = [];
+    for (const field of detection.fields) {
+      const q = HdfcPlan.questionFor(field, letter);
+      if (!q) continue;
+      field.hdfcQuestion = q;
+      fields.push(field);
+      const m = Object.assign({}, byId.get(field.id) || { fieldId: field.id });
+      const answer = q.byHand ? '' : HdfcPlan.answerFor(q, order, profile);
+      if (answer) {
+        m.suggestedValue = answer;
+        m.confidence = CONFIDENCE.HIGH;
+        m.reason = 'HDFC request letter answer (' + q.no + ')';
+      }
+      if (q.byHand) {
+        m.suggestedValue = null;
+        m.reason = 'Pick it on the form by hand';
+      }
+      kept.push(m);
+    }
+    return { detection: Object.assign({}, detection, { fields }), matches: kept };
+  }
 
   async function getFreshProfile() {
     if (profileOverride) return profileOverride;
@@ -59,13 +92,15 @@
     }
 
     const profile = await getFreshProfile();
-    const detection = FieldDetector.detectForm(document, {
+    let detection = FieldDetector.detectForm(document, {
       url: window.location.href,
       // Read fields inside collapsed accordions without expanding or mutating the page's UI state
       includeHidden: true
     });
 
-    const matches = Matcher.matchAllFields(detection.fields, profile);
+    const planned = applyHdfcPlan(detection, Matcher.matchAllFields(detection.fields, profile), profile);
+    detection = planned.detection;
+    const matches = planned.matches;
     const report = CompatibilityReport.buildReport({
       hostname: window.location.hostname || 'local-file',
       formName: detection.formName,
@@ -191,6 +226,65 @@
     };
   }
 
+  /** Does the field already hold this answer? (So a later pass leaves it alone.) */
+  function holds(field, value) {
+    const want = DomUtils.normalizeForMatch(value);
+    if (field.type === 'radio' || field.type === 'checkbox') {
+      const m = DomUtils.matchDropdownOption(field.options || [], value);
+      if (m.matched && m.option && m.option.element) return Boolean(m.option.element.checked);
+      return false;
+    }
+    if (field.type === 'custom-dropdown') {
+      const cur = DomUtils.normalizeForMatch(field.currentValue);
+      return Boolean(cur) && (cur === want || cur.includes(want) || want.includes(cur));
+    }
+    const el = field.element;
+    return Boolean(el && 'value' in el && DomUtils.normalizeForMatch(el.value) === want);
+  }
+
+  /**
+   * Request letter: fill every kept question in one go (she checked the numbers on the reorder desk; nothing is submitted).
+   * Some questions only show once another is answered (11.1 opens 11.2 to 11.5, 7.5 = Yes opens 7.6 to 7.8),
+   * so it looks again a few times and fills what has appeared.
+   */
+  async function letterFill() {
+    const done = new Set();
+    let filled = 0;
+    let result = null;
+    for (let pass = 0; pass < 4; pass++) {
+      result = await runScanAndMatch();
+      if (!result) break;
+      const byId = new Map(result.detection.fields.map((f) => [f.id, f]));
+      const items = [];
+      for (const m of result.matches) {
+        const f = byId.get(m.fieldId);
+        if (!f || !f.supported || m.suggestedValue == null || String(m.suggestedValue).trim() === '') continue;
+        const key = f.hdfcQuestion ? f.hdfcQuestion.no + '|' + f.label : f.id;
+        if (holds(f, m.suggestedValue)) { done.add(key); continue; }
+        items.push({ fieldId: f.id, value: m.suggestedValue, approved: true, key });
+      }
+      if (!items.length) break;
+      const out = await AutofillEngine.applyApprovedAutofillAsync(result.detection.fields, items);
+      out.results.forEach((r, i) => { if (r.filled && !done.has(items[i].key)) { done.add(items[i].key); filled++; } });
+      await sleep(1200);   // let the questions that depend on these show up
+    }
+    // what is still empty: by-hand questions, and kept questions with no answer or that would not take one
+    const left = [];
+    if (result) {
+      const byId = new Map(result.detection.fields.map((f) => [f.id, f]));
+      for (const m of result.matches) {
+        const f = byId.get(m.fieldId);
+        const q = f && f.hdfcQuestion;
+        if (!q) continue;
+        if (q.byHand) continue;
+        if (m.suggestedValue && holds(f, m.suggestedValue)) continue;
+        if (!m.suggestedValue && String(f.currentValue || (f.element && f.element.value) || '').trim()) continue;
+        left.push(q.no + ' ' + f.label.slice(0, 60));
+      }
+    }
+    return { filled, left };
+  }
+
   // ---------------------------------------------------------------------------------------------
   // KidDough reorder desk: "1st request letter" / "2nd request letter" links carry data-smartfill-letter.
   // Clicking one arms an autofill in the background; the bank form tab it opens takes it (below).
@@ -236,15 +330,25 @@
   document.addEventListener('click', armFromLink, true);
   document.addEventListener('auxclick', armFromLink, true);   // middle-click opens it in a new tab too
 
-  function notice(text, isProblem) {
+  function notice(text, isProblem, sticky) {
     const box = document.createElement('div');
     box.setAttribute('role', 'status');
+    box.setAttribute('data-smartfill-ui', 'true');
+    box.style.whiteSpace = 'pre-line';
     box.textContent = text;
+    if (sticky) {
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = 'OK';
+      x.style.cssText = 'margin-left:12px;padding:2px 12px;border:0;border-radius:6px;background:#fff;color:#1f2a44;cursor:pointer;font:inherit;';
+      x.addEventListener('click', () => box.remove());
+      box.appendChild(x);
+    }
     box.style.cssText = 'position:fixed;z-index:2147483647;top:16px;left:50%;transform:translateX(-50%);max-width:560px;' +
       'padding:10px 16px;border-radius:8px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.25);' +
       (isProblem ? 'background:#7a2e0e;color:#fff;' : 'background:#1f2a44;color:#fff;');
     (document.body || document.documentElement).appendChild(box);
-    setTimeout(() => box.remove(), isProblem ? 15000 : 8000);
+    if (!sticky) setTimeout(() => box.remove(), isProblem ? 15000 : 8000);
   }
 
   function sleep(ms) {
@@ -281,6 +385,10 @@
       return;
     }
     profileOverride = res.profile.data;
+    const o = Object.assign({}, p.order || {});
+    o.partPayment = p.letter === 2 ? 'Yes' : 'No';
+    if (!o.pi && p.pi) o.pi = p.pi;
+    letterContext = { letter: p.letter === 2 ? 2 : 1, order: o };
     // the form loads its questions after the page: wait (up to 30 s) until fields show up
     let fields = 0;
     for (let i = 0; i < 30; i++) {
@@ -295,13 +403,17 @@
     }
     await sleep(800);   // let the last questions render
     ensureObserver();
-    const out = await oneClickAutofillSafe();
-    const o = p.order || {};
-    const byHand = [o.piDate ? 'Invoice Date ' + o.piDate : '', o.despatch ? 'Expected Date of Despatch ' + o.despatch : ''].filter(Boolean);
-    notice('SmartFill: ' + what + ' with profile "' + res.profile.name + '"' +
-      (res.fallback ? ' (no "Request letter ' + p.letter + '" profile, so the active one)' : '') + (o.remit ? ', USD ' + o.remit : '') + '. Filled ' + (out.filledCount || 0) + ' field(s)' +
-      (out.confirmPendingCount ? '; ' + out.confirmPendingCount + ' field(s) wait for your approval in the preview' : '') +
-      (byHand.length ? '. Pick by hand: ' + byHand.join(', ') : '') + '.');
+    const out = await letterFill();
+    const fmt = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.split('-').reverse().join('-') : iso || '');
+    const todo = [
+      '7.2 Invoice Date: ' + (fmt(o.piDate) || 'the PI date'),
+      '6.1 Expected Date of Despatch: ' + (fmt(o.despatch) || 'PI date + 1 month'),
+      p.letter === 2 ? '7.6 (part payment details)' : '',
+      'Attach the PI (3.1.1 and 7.1)'
+    ].filter(Boolean).concat(out.left);
+    notice('SmartFill: ' + what + ' with profile "' + res.profile.name + '"' + (o.remit ? ', USD ' + o.remit : '') +
+      '. Filled ' + out.filled + ' answer(s).\nLeft for you:\n• ' + todo.join('\n• ') +
+      '\nThen check the form and e-sign. SmartFill never submits.', false, true);
   }
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
@@ -360,9 +472,17 @@
     start();
   }
 
+  /** A request letter fill with a given profile and order (what the request-letter button does), for tests. */
+  async function fillRequestLetter(letter, order, profile) {
+    profileOverride = profile;
+    letterContext = { letter: letter === 2 ? 2 : 1, order: Object.assign({ partPayment: letter === 2 ? 'Yes' : 'No' }, order || {}) };
+    return letterFill();
+  }
+
   SmartFill.ContentController = {
     runScanAndMatch,
     openPreview,
-    oneClickAutofillSafe
+    oneClickAutofillSafe,
+    fillRequestLetter
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

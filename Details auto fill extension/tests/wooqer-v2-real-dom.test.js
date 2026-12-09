@@ -253,7 +253,7 @@ describe('Wooqer v2 (.v2-pq-*) Real DOM Compatibility', () => {
     expect(doc.querySelector('.v2-pq-query-text').textContent).toBe('USD');
   });
 
-  it('distinguishes Correspondent SWIFT Code from SWIFT Code and excludes 11.1 Criteria for Esign', () => {
+  it('distinguishes Correspondent SWIFT Code from SWIFT Code; 11.1 Criteria for Esign only picks the method (needs approval)', () => {
     const dom = new JSDOM(
       `<!DOCTYPE html><html><body><div id="v2PqContainer"><form id="v2PqReportForm">
         <div class="v2-pq-section-wrap" data-section-idx="4">
@@ -303,8 +303,8 @@ describe('Wooqer v2 (.v2-pq-*) Real DOM Compatibility', () => {
 
     expect(matches.find((m) => m.fieldId === swiftField.id).suggestedValue).toBe('DEUTDEFFXXX');
     expect(matches.find((m) => m.fieldId === corrSwiftField.id).suggestedValue).toBe('CHASUS33XXX');
-    expect(esignField.safety).toBe('excluded');
-    expect(esignField.supported).toBe(false);
+    expect(esignField.safety).toBe('confirm_required');
+    expect(matches.find((m) => m.fieldId === esignField.id).preApproved).toBe(false);
   });
 
   it('detects all fields inside collapsed sections when includeHidden is true without expanding accordions', () => {

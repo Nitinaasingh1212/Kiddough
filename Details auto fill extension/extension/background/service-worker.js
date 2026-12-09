@@ -110,8 +110,11 @@ function withOrderFields(customFields, pending) {
   const add = [
     ['Total Amount to be remitted ( In Figures )', o.remit],
     ['Total Amount to be remitted (In words)', o.remitWords],
-    ['Amount of Remittance', o.remit],
+    // 7.6 to 7.8 show on the 2nd letter only (Part Payment = Yes): the advance paid with the 1st letter
+    ['Currency of Remittance', letter === 2 ? 'USD' : ''],
+    ['Amount of Remittance', letter === 2 ? o.advance : ''],
     ['Amount', o.piAmount],
+    ['HSN Code', o.hsn],
     ['Invoice Number (Commercial/Performa pls attach)', pi],
     ['Special Ref to be mentioned in SWIFT', pi],                     // the PI number alone, no "PI NO."
     ['Part Payment done earlier', pending.order ? (letter === 2 ? 'Yes' : 'No') : ''],

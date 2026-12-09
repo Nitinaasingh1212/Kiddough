@@ -25,6 +25,8 @@ window.REORDER_CONFIG = {
   //   sarah: { firstProfile: 'Sarah advance', secondProfile: 'Sarah balance' }
   paymentLink: 'https://hdfcbankvl.wooqer.com/tpub/oelpr.do?i=134805&action=0&gi=83216&og=189',
   paymentLinks: {},
+  // HSN code for the request letter (HDFC form 8.1), one per China supplier
+  hsnCodes: { sarah: '83024900', elsa: '39229000', jenny: '40081190', may: '73083000' },
   // Google Drive: each China supplier's folder in "Direct imports" (134yoVLNob28mcvQrWZ5ss2PCaZQ5Tsgl), whose subfolders are
   // the order folders the desk makes. Only suggestions for Products and rules, Order folders: saving there is what counts.
   driveFolders: {

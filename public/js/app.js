@@ -793,6 +793,16 @@
 
   function money(v) { return (Math.round((Number(v) || 0) * 100) / 100).toFixed(2); }
 
+  // Expected date of despatch on the request letter: always one month after the PI date (31 Jan -> 28 Feb)
+  function monthAfter(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+    if (!m) return '';
+    var y = +m[1], mo = +m[2] + 1, d = +m[3];
+    if (mo > 12) { mo = 1; y++; }
+    d = Math.min(d, new Date(Date.UTC(y, mo, 0)).getUTCDate());
+    return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  }
+
   function openPay(orderId, letter) {
     var o = S.data.orders.find(function (x) { return x.id === orderId; });
     var sup = o && S.data.suppliers.find(function (s) { return s.id === o.supplier; });
@@ -815,7 +825,7 @@
       '<div class="dlg-head"><div><h2 id="draft-title">' + (letter === 2 ? '2nd' : '1st') + ' request letter: ' + esc(sup.name) + ', ' + esc(orderLabel(o)) + '</h2>' +
         '<p>' + (letter === 2 ? 'Balance payment.' : 'Advance payment.') + ' Check the numbers, then open the HDFC form: SmartFill fills these into it (and your saved profile fills the rest).</p></div>' +
         '<button type="button" class="btn quiet" data-act="close-draft" aria-label="Close">Close</button></div>' +
-      '<div class="dlg-body pay-form" data-order="' + esc(o.id) + '" data-letter="' + letter + '">' +
+      '<div class="dlg-body pay-form" data-order="' + esc(o.id) + '" data-letter="' + letter + '" data-hsn="' + esc(((window.REORDER_CONFIG || {}).hsnCodes || {})[sup.id] || '') + '">' +
         '<label class="field">PI number (Invoice Number)<input type="text" id="pay-pi" value="' + esc(hasNumber(o.ref) ? o.ref : '') + '"></label>' +
         '<label class="field">PI amount, USD (Amount)<input type="number" step="0.01" min="0" id="pay-pi-amount" value="' + (pa.amount ? money(pa.amount) : '') + '"></label>' +
         '<p class="note-line">' + note + '</p>' +
@@ -828,7 +838,7 @@
         '<p class="note-line" id="pay-words">' + (remit ? esc(usdWords(remit)) : '') + '</p>' +
         '<label class="field">Goods Description<input type="text" id="pay-goods" value="' + GOODS + '"></label>' +
         '<label class="field">PI date (pick it on the form by hand)<input type="date" id="pay-pi-date" value="' + esc(o.piDate || '') + '"></label>' +
-        '<label class="field">Expected date of despatch (pick it on the form by hand)<input type="date" id="pay-despatch" value="' + esc(o.completion || '') + '"></label>' +
+        '<label class="field">Expected date of despatch: PI date + 1 month (pick it on the form by hand)<input type="date" id="pay-despatch" value="' + esc(monthAfter(o.piDate) || o.completion || '') + '"></label>' +
         '<p class="error" id="pay-error" role="alert"></p>' +
       '</div>' +
       '<div class="dlg-foot"><button type="button" class="btn" data-act="pay-copy">Copy details</button>' +
@@ -844,6 +854,8 @@
     var letter = Number(box.dataset.letter);
     var v = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };
     var piAmt = parseFloat(v('pay-pi-amount')) || 0, pct = parseFloat(v('pay-pct')), adv = parseFloat(v('pay-adv')) || 0;
+    if (changed === 'pay-despatch') box.dataset.despatchTyped = '1';
+    if (changed === 'pay-pi-date' && !box.dataset.despatchTyped) document.getElementById('pay-despatch').value = monthAfter(v('pay-pi-date'));
     if (changed === 'pay-pi-amount' || changed === 'pay-pct' || changed === 'pay-adv') {
       var r = letter === 2 ? piAmt - adv : piAmt * (pct || 0) / 100;
       document.getElementById('pay-remit').value = r > 0 ? money(r) : '';
@@ -852,7 +864,8 @@
     document.getElementById('pay-words').textContent = remit ? usdWords(remit) : '';
     var order = {
       letter: letter, pi: v('pay-pi'), piAmount: piAmt ? money(piAmt) : '', remit: remit ? money(remit) : '',
-      remitWords: remit ? usdWords(remit) : '', goods: v('pay-goods') || GOODS, piDate: v('pay-pi-date'), despatch: v('pay-despatch')
+      remitWords: remit ? usdWords(remit) : '', goods: v('pay-goods') || GOODS, piDate: v('pay-pi-date'), despatch: v('pay-despatch'),
+      hsn: box.dataset.hsn || '', advance: letter === 2 && adv ? money(adv) : ''
     };
     var go = $dialog.querySelector('.pay-go');
     go.setAttribute('data-smartfill-order', JSON.stringify(order));
@@ -890,7 +903,8 @@
     var o = payUpdate('copy');
     return ['Invoice Number: ' + o.pi, 'Invoice Date: ' + o.piDate, 'Amount (PI): ' + o.piAmount, 'Total Amount to be remitted: ' + o.remit,
       'In words: ' + o.remitWords, 'Amount of Remittance: ' + o.remit, 'Part Payment done earlier: ' + (o.letter === 2 ? 'Yes' : 'No'),
-      'Goods Description: ' + o.goods, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: ' + o.pi].join('\n');
+      'Goods Description: ' + o.goods, 'HSN Code: ' + o.hsn, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: ' + o.pi]
+      .concat(o.letter === 2 ? ['Currency of Remittance: USD', 'Amount of Remittance (advance paid): ' + o.advance] : []).join('\n');
   }
 
   function orderHTML(o, sup, lines) {
