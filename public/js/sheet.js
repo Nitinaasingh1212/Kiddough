@@ -67,6 +67,11 @@
       if (d.completion) o.completion = d.completion;
       if (d.balanceDue) o.balanceDue = d.balanceDue;
       if (d.earlierRefs && d.earlierRefs.length) o.earlierRefs = d.earlierRefs;
+      if (d.folder) o.folder = d.folder;                 // its folder in Google Drive
+      if (d.piDate) o.piDate = d.piDate;
+      if (d.piTotal != null) o.piTotal = d.piTotal;      // the PI's own total, for the request letters
+      if (d.advanceUsd != null) o.advanceUsd = d.advanceUsd;
+      if (d.advanceOn) o.advanceOn = d.advanceOn;
       o.inSheet = { by: d.updatedBy, on: d.updatedOn };
       if (d.slot != null) {
         var c = cols[sup.id] = (cols[sup.id] || [null, null, null, null]).map(function (x) { return x === d.id ? null : x; });
@@ -213,20 +218,9 @@
       data.mailsSyncedAt = feed.mailsSyncedAt || null;
     }
 
-    // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row.
-    // A supplier whose newest PI file is marked Template (New order on Open orders) has only the tab's lines, made from
-    // that file, and Build order fills that file.
+    // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row
+    // (New order writes a PI's carton sizes, CBM and prices there).
     data.catalogue = JSON.parse(JSON.stringify(root.SUPPLIER_CATALOGUE || {}));
-    data.piFiles = Array.isArray(feed.piFiles) ? feed.piFiles : [];
-    data.piFiles.forEach(function (f) {
-      var c = data.catalogue[f.supplierId];
-      if (!c || String(f.template).toLowerCase() !== 'template') return;
-      if (!c.templateFile || String(f.savedOn) >= String(c.templateFile.savedOn)) c.templateFile = { id: f.id, name: f.fileName, savedOn: f.savedOn, piNo: f.piNo, url: f.url };
-    });
-    Object.keys(data.catalogue).forEach(function (k) {
-      var c = data.catalogue[k];
-      if (c.templateFile && (feed.catalogue || []).some(function (r) { return r.supplier === k; })) c.rows = [];
-    });
     (feed.catalogue || []).forEach(function (r) {
       var c = data.catalogue[r.supplier];
       if (!c) return;
@@ -238,12 +232,10 @@
     });
     Object.keys(data.catalogue).forEach(function (k) {
       var c = data.catalogue[k];
-      c.rows.sort(function (a, b) { return a.row - b.row; });
-      // the template's lines may sit on other rows than js/catalogue.js says; the totals row is right below them in all three layouts
-      // (lines from row 900 on are products added from a PI that isn't her template: on screen only, not in the file)
-      var inFile = c.rows.filter(function (x) { return x.row < 900; });
-      if (c.templateFile && inFile.length) { c.firstRow = inFile[0].row; c.lastRow = inFile[inFile.length - 1].row; c.totalsRow = c.lastRow + 1; }
+      c.rows.sort(function (a, b) { return a.row - b.row; });   // lines from row 900 on: products added from a PI, not in her template file
     });
+    data.deskSettings = feed.deskSettings || data.deskSettings || {};   // shared: each supplier's order folder in Google Drive
+    data.orderFiles = Array.isArray(feed.orderFiles) ? feed.orderFiles : (data.orderFiles || []);
     data.mailSync = feed.mailSync || null;   // "Check mail now": the request waiting for the mail computer, if any
     if (Array.isArray(feed.builds)) data.builds = feed.builds;
     if (Array.isArray(feed.replies)) data.replies = feed.replies;
@@ -284,7 +276,7 @@
     // signature of what the website uses (readAt changes on every read)
     feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.openSaleMonths || null, feed.deskOrders || [], feed.archived || [],
       feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || [],
-      feed.piFiles || [], feed.deskProducts || [],
+      feed.deskProducts || [], feed.deskSettings || {}, feed.orderFiles || [],
       // not watchSeenMs: it changes every minute and would redraw the screen each time
       feed.mailSync ? [feed.mailSync.pending, feed.mailSync.request] : null]);
     return feed;

@@ -96,7 +96,8 @@
       d.drafts = s.drafts || [];
       d.catalogue = clone(root.SUPPLIER_CATALOGUE || {});
       if (s.catalogue) Object.keys(s.catalogue).forEach(function (k) { if (d.catalogue[k]) d.catalogue[k].rows = s.catalogue[k]; });
-      d.piFiles = [];
+      d.deskSettings = s.deskSettings || {};
+      d.orderFiles = [];
       d.builds = s.builds || [];
       d.replies = [];
       return wait(d);
@@ -147,16 +148,20 @@
       writeStore(s); return wait({ ok: true });
     },
     // rows: the supplier's catalogue lines; replaceAll: these are all of them now (a new PI is her template)
-    setCatalogue: function (supplier, rows, replaceAll) {
+    setCatalogue: function (supplier, rows) {
       var s = readStore(); s.catalogue = s.catalogue || {};
       var cur = s.catalogue[supplier] || clone(((root.SUPPLIER_CATALOGUE || {})[supplier] || {}).rows || []);
-      if (replaceAll) cur = rows;
-      else rows.forEach(function (x) { cur = cur.filter(function (y) { return y.row !== x.row; }).concat([x]); });
+      rows.forEach(function (x) { cur = cur.filter(function (y) { return y.row !== x.row; }).concat([x]); });
       s.catalogue[supplier] = cur.sort(function (a, b) { return a.row - b.row; });
       writeStore(s); return wait({ ok: true });
     },
-    savePiFile: function () { return Promise.reject(new Error('Saving to Google Drive needs the live sheet (the Worker).')); },
-    fetchPiFile: function () { return Promise.reject(new Error('Files in Google Drive need the live sheet (the Worker).')); },
+    driveRead: function () { return Promise.reject(new Error('Google Drive needs the live sheet (the site through the Worker).')); },
+    saveToFolder: function () { return Promise.reject(new Error('Google Drive needs the live sheet (the site through the Worker).')); },
+    // shared settings (supplier folders): in this browser on sample data
+    setSetting: function (key, value) {
+      var s = readStore(); s.deskSettings = s.deskSettings || {}; s.deskSettings[key] = value; writeStore(s);
+      return wait({ ok: true, key: key, value: value, name: '' });
+    },
     saveSettings: function (payload) {
       var s = readStore();
       s.rules = payload.rules;
@@ -254,6 +259,8 @@
     });
     if (patch.log) patch.log.slice((before.log || []).length).forEach(function (t) { parts.push(t); });
     if (patch.lines) parts.push('PI quantities updated for ' + patch.lines.length + ' products');
+    if (patch.piTotal != null && patch.piTotal !== before.piTotal) parts.push('PI total $' + patch.piTotal);
+    if (patch.advanceUsd != null && patch.advanceUsd !== before.advanceUsd) parts.push('Advance paid $' + patch.advanceUsd + (patch.advanceOn ? ' on ' + root.ReorderEngine.fmtDate(patch.advanceOn) : ''));
     return parts.join('. ');
   }
 
@@ -282,7 +289,7 @@
       var line = describe(o, patch, before);
       var fields = {};
       if ('stage' in patch) fields.stage = stageName(o, patch.stage);
-      ['eta', 'pending', 'docs', 'log', 'completion', 'balanceDue', 'earlierRefs'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
+      ['eta', 'pending', 'docs', 'log', 'completion', 'balanceDue', 'earlierRefs', 'folder', 'piDate', 'piTotal', 'advanceUsd', 'advanceOn'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
       var payload = Object.assign(orderCtx(o), { fields: fields, line: line });
       if (patch.lines) {
         payload.lines = patch.lines.map(function (l) {
@@ -300,6 +307,7 @@
       return sheetWrite('newOrder', Object.assign(orderCtx(order), {
         slot: slot,
         stage: stageName(order, order.stage || 0), eta: order.eta, pending: order.pending, docs: order.docs, log: order.log,
+        folder: order.folder || '', piDate: order.piDate || '', piTotal: order.piTotal != null ? order.piTotal : '',
         lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }),
         trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
       }));
@@ -309,22 +317,22 @@
     // a new row in Final Manage Inventory (and its sales copy) plus a Desk products row
     addProduct: function (p) { return WRITES ? sheetWrite('addProduct', p) : mock.addProduct(p); },
     // the Supplier catalogue tab: the lines Build order works from (carton size, CBM, price)
-    // templateFileId: a PI file just saved to Drive, marked as her template in the same write
-    setCatalogue: function (supplier, rows, replaceAll, templateFileId) {
-      if (!WRITES) return mock.setCatalogue(supplier, rows, replaceAll);
-      return sheetWrite('setCatalogue', { supplier: supplier, rows: rows, replace: true, replaceAll: !!replaceAll, templateFileId: templateFileId || '' });
+    // her lines are replaced by row number; rows the tab doesn't have yet are added. No row is removed.
+    setCatalogue: function (supplier, rows) {
+      if (!WRITES) return mock.setCatalogue(supplier, rows);
+      return sheetWrite('setCatalogue', { supplier: supplier, rows: rows, replace: true });
     },
-    // f: { supplierId, supplier, piNo, orderId, fileName, data (base64), template }
-    savePiFile: function (f) { return WRITES ? sheetWrite('savePiFile', f) : mock.savePiFile(f); },
-    fetchPiFile: async function (id) {
-      if (!WRITES) return mock.fetchPiFile(id);
-      var res = await fetch(CFG.apiBase + '/pi-file?id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' });
-      var out = await res.json();
-      if (!out.ok) throw new Error(out.error || 'Could not read the file from Google Drive.');
-      var bin = atob(out.data), bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return bytes.buffer;
+    // Google Drive, read only: what = 'folder' (its name), 'folders' (order folders in a supplier folder), 'files' (in an order folder)
+    driveRead: async function (what, id) {
+      if (!WRITES) return mock.driveRead(what, id);
+      var res = await fetch(CFG.apiBase + '/drive?what=' + encodeURIComponent(what) + '&id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' });
+      var out; try { out = await res.json(); } catch (e) { throw new Error('The Worker answered ' + res.status + ' without data.'); }
+      if (!out.ok) throw new Error(out.error || 'Could not read Google Drive.');
+      return out;
     },
+    // f: { folderId, orderId, fileName, data (base64), mimeType, from }. Added only if the folder doesn't have it (same name and size).
+    saveToFolder: function (f) { return WRITES ? sheetWrite('saveToFolder', f) : mock.saveToFolder(f); },
+    setSetting: function (key, value) { return WRITES ? sheetWrite('setSetting', { key: key, value: value }) : mock.setSetting(key, value); },
     // a reply typed on the Mails screen: queued in the Desk replies tab; the mail pipeline saves it as a Gmail draft
     queueReply: function (r) {
       if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.queueReply(r);

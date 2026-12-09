@@ -1,23 +1,22 @@
 /*
   New order from a PI (Open orders) and Add a product (Products and rules).
 
-  New order: the desk picks the supplier and uploads her PI (.xlsx). The file is read in the browser:
-    - the PI number (asked for, filled from the file when it has one) and each product's quantity
+  New order: the desk has the confirmed PI and has made the order's folder in Google Drive herself
+  (Direct imports / supplier / her folder for this order). On the site she picks the supplier, uploads the PI (.xlsx)
+  and picks that folder. The file is read in the browser:
+    - the PI number, the PI date and the PI total, and each product's quantity
     - the lines Build order works from (qty per carton, CBM per carton, price): what changed since the last PI,
       and lines that are new on this PI. A new line can be added as a product on the spot.
   Create order then, in this order (each step only after the one before worked):
-    1. saves the PI to Google Drive (Kiddough PIs / supplier) and lists it in the sheet's PI files tab;
-       marked Template, Build order fills this file for her from now on
-    2. adds the new products (a row in Final Manage Inventory and in Desk products)
-    3. writes the PI's lines to the Supplier catalogue tab (Build order: CBM, cartons, price)
-    4. creates the order: quantities into a free order column, a row in order tracking and in Desk orders
+    1. adds the new products (a row in Final Manage Inventory and in Desk products)
+    2. writes the PI's numbers to the Supplier catalogue tab (Build order: CBM, cartons, price)
+    3. creates the order: quantities into a free order column, a row in order tracking and in Desk orders,
+       linked to the folder, with the PI date and total; expected in Lucknow = PI date + the supplier's lead time
+    4. adds the PI file to the order's folder (unless a file of the same name and size is there already)
+  Google Drive is only ever added to: no folder is made, and nothing in it is renamed, moved or deleted.
 
-  Two PI layouts are read:
-    with an ASIN column (Jenny's): every line is read by its header (QTY PER CARTON, CBM per carton, unit price…),
-      and her catalogue is made again from the file, so new lines and moved rows are taken as they are;
-      that needs the file to be her template from now on (step 1)
-    without ASINs (Sarah's, May's): each catalogue line is found by its item text (js/catalogue.js layout);
-      price, and cartons and CBM where the PI has those columns, are updated on the same rows
+  Every PI is read by its header row (Item / Description of goods, Total QTY / QTY…); each line is matched to the
+  supplier's catalogue line by its item text, else its ASIN, else the closest item text.
 */
 (function (root) {
   'use strict';
@@ -35,8 +34,11 @@
   function slug(s) { return low(s).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'product'; }
   function sup(id) { return S().suppliersById[id]; }
   function productById(id) { return S().data.products.filter(function (p) { return p.id === id; })[0]; }
-  // saving to Google Drive (and so a PI as Build order template) only when switched on in js/config.js
-  function drive() { return !!(C.API.writes && (root.REORDER_CONFIG || {}).driveSave); }
+  // the supplier's folder in Direct imports (set on Products and rules), whose subfolders are her order folders
+  function parentFolder(id) { return ((S().data.deskSettings || {})['folder:' + id]) || ''; }
+  function canDrive(id) { return !!(C.API.writes && parentFolder(id)); }
+  // "26th order Jenny" -> "26th"
+  function orderNoIn(name) { var m = /(\d+)\s*(st|nd|rd|th)\b/i.exec(name || ''); return m ? C.ordinal(parseInt(m[1], 10)) : ''; }
   function nextOrderNo(s) { return s.nextOrderNo ? C.ordinal(s.nextOrderNo) : ''; }
 
   async function loadJsZip() {
@@ -61,6 +63,46 @@
       });
     }
     return number && /\d/.test(number) ? number.replace(/^(date)\b.*$/i, '') || null : null;
+  }
+
+  // The PI date: the cell after "Date" near the top ("Date:" then a date cell, or "Date:20261021" in one cell).
+  function isoDate(v) {
+    if (v == null || v === '') return null;
+    var p = function (y, m, d) {
+      y = +y; m = +m; d = +d;
+      if (y < 100) y += 2000;
+      if (!(y > 2000 && y < 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+      return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    };
+    if (typeof v === 'number') {
+      if (v > 20000101 && v < 21000101) return p(Math.floor(v / 10000), Math.floor(v / 100) % 100, v % 100);
+      if (v > 36000 && v < 73000) { var d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000); return d.toISOString().slice(0, 10); }
+      return null;
+    }
+    var s = clean(v), m;
+    if ((m = /^(\d{4})(\d{2})(\d{2})$/.exec(s))) return p(m[1], m[2], m[3]);
+    if ((m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s))) return p(m[1], m[2], m[3]);
+    if ((m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/.exec(s))) return p(m[3], m[2], m[1]);   // day first, as in India and China
+    var MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    if ((m = /^(\d{1,2})(?:st|nd|rd|th)?[\s\-.,]*([a-z]{3})[a-z]*\.?[\s\-.,]*(\d{2,4})$/i.exec(s)) && MON[m[2].toLowerCase()]) return p(m[3], MON[m[2].toLowerCase()], m[1]);
+    if ((m = /^([a-z]{3})[a-z]*\.?[\s\-.,]*(\d{1,2})(?:st|nd|rd|th)?[\s\-.,]*(\d{2,4})$/i.exec(s)) && MON[m[1].toLowerCase()]) return p(m[3], MON[m[1].toLowerCase()], m[2]);
+    return null;
+  }
+  function piDate(rows, stop) {
+    for (var j = 0; j < Math.min(stop || 15, rows.length); j++) {
+      var row = rows[j] || [];
+      for (var c = 0; c < row.length; c++) {
+        var v = row[c];
+        if (typeof v !== 'string' || !/^\s*(pi\s*|invoice\s*)?date\b/i.test(v)) continue;
+        var after = v.replace(/^\s*(pi\s*|invoice\s*)?date\s*[:：]?\s*/i, '');
+        var d = isoDate(after);
+        if (d) return d;
+        var next = row.slice(c + 1).filter(function (x) { return x != null && clean(x); })[0];
+        d = isoDate(next);
+        if (d) return d;
+      }
+    }
+    return null;
   }
 
   // Item texts change a little from PI to PI ("1.65M(5.5ft) bedrail grey" / "1.65M(5.5ft）grey bed rail"):
@@ -108,17 +150,23 @@
       H = { qty: q, item: it, asin: r.indexOf('asin'), no: find(/^no\.?$/), desc: find(/product\s*description|^description$/),
         perCarton: find(/per\s*(carton|ctn)/, /cbm|weight|price/), cartonSize: find(/carton\s*size|meas/),
         cbmPer: find(/cbm\s*per/), cbmTotal: find(/^cbm$|total\s*cbm/), cartons: find(/^cartons?\b|^ctns?\b|total\s*ctns|total\s*cartons/, /size|per/),
-        nw: find(/^n\.?\s*w/), gw: find(/^g\.?\s*w/), price: find(/unit\s*price|^fob|^price/, /total|amount/) };
+        nw: find(/^n\.?\s*w/), gw: find(/^g\.?\s*w/), price: find(/unit\s*price|^fob|^price/, /total|amount/),
+        amount: find(/amount|total\s*(price|value|usd)/) };
     }
     if (hi < 0) return null;
     var old = cat ? cat.rows : [], used = {}, byText = {}, byAsin = {};
     old.forEach(function (x) { (byText[low(x.item)] = byText[low(x.item)] || []).push(x); if (x.asin) (byAsin[x.asin] = byAsin[x.asin] || []).push(x); });
     var free = function (list) { return (list || []).filter(function (x) { return !used[x.row]; }); };
-    var out = [];
+    var out = [], totalRow = null;
     for (var k = hi + 1; k < Math.min(rows.length, hi + 250); k++) {
       var row = rows[k] || [];
       var item = clean(row[H.item]), asin = H.asin >= 0 ? clean(row[H.asin]) : '';
       var qty = num(row[H.qty]), price = H.price >= 0 ? num(row[H.price]) : null, per = H.perCarton >= 0 ? num(row[H.perCarton]) : null;
+      // the PI's grand total: the biggest amount on a "Total" row (a "bed rail total" subtotal is smaller)
+      if (H.amount >= 0 && row.some(function (x) { return typeof x === 'string' && /\btotal\b/i.test(x); })) {
+        var tot = num(row[H.amount]);
+        if (tot > 0 && (totalRow == null || tot > totalRow)) totalRow = tot;
+      }
       if (!item || /\btotal\b/i.test(item) || (qty == null && price == null && per == null)) continue;   // subtotals, bank details, notes
       var was = free(byText[low(item)])[0] || (asin && free(byAsin[asin]).length === 1 ? free(byAsin[asin])[0] : null) ||
         bestMatch(item, free(old), function (x) { return x.item; });
@@ -143,25 +191,20 @@
         cartonSize: H.cartonSize >= 0 ? clean(row[H.cartonSize]) : (was ? was.cartonSize || '' : ''),
         cbm: cbm != null ? cbm : (was ? was.cbm : null),
         nw: H.nw >= 0 ? num(row[H.nw]) : (was ? was.nw : null), gw: H.gw >= 0 ? num(row[H.gw]) : (was ? was.gw : null),
-        price: price != null ? price : (was ? was.price : null), fileQty: qty || 0, was: was || null
+        price: price != null ? price : (was ? was.price : null), fileQty: qty || 0, was: was || null,
+        amount: H.amount >= 0 && num(row[H.amount]) != null ? num(row[H.amount]) : (qty > 0 && price != null ? Math.round(qty * price * 100) / 100 : null)
       });
     }
     if (!out.length) return null;
-    // Can this file be her template? Its quantity (and ASIN) column must be where Build order writes them.
-    var cells = (cat && cat.cells) || {};
-    var compat = !!cat && (!cells.qty || colIdx(cells.qty) === H.qty) && (!cells.asin || colIdx(cells.asin) === H.asin) && (!cells.item || colIdx(cells.item) === H.item);
     var dropped = old.filter(function (x) { return !used[x.row]; });
-    // and it must have every line she has now: a PI with only the ordered lines would drop the rest from Build order
-    return { rows: out, dropped: dropped, compat: compat && !dropped.length, columnsOk: compat,
-      layout: H, moved: out.some(function (y) { return y.was && y.was.row !== y.row; }) };
+    var sum = Math.round(out.reduce(function (a, y) { return a + (y.amount || 0); }, 0) * 100) / 100;
+    return { rows: out, dropped: dropped, layout: H, total: totalRow || sum || null, lineSum: sum };
   }
 
-  // The catalogue lines to write. template: the lines as they sit in this file (it is her template from now on).
-  // Otherwise her lines stay on their template rows with the PI's numbers, and a new product added from this PI gets a
-  // line off the template (row 900 on), so Build order counts its cartons and CBM; the downloads leave it out.
-  function catalogueRows(P, cat, template) {
-    var strip = function (y) { var x = Object.assign({}, y); delete x.was; delete x.fileQty; return x; };
-    if (template) return P.rows.map(strip);
+  // The catalogue lines to write: her lines stay on their template rows with the PI's numbers, and a new product added
+  // from this PI gets a line off the template (row 900 on), so Build order counts its cartons and CBM; the downloads leave it out.
+  function catalogueRows(P, cat) {
+    var strip = function (y) { var x = Object.assign({}, y); delete x.was; delete x.fileQty; delete x.amount; return x; };
     var by = {}; P.rows.forEach(function (y) { if (y.was) by[y.was.row] = y; });
     var rows = cat.rows.map(function (x) {
       var y = by[x.row]; if (!y) return Object.assign({}, x);
@@ -199,20 +242,62 @@
       var parsed = readPi(rows, s, cat);
       if (!parsed) throw new Error('No header row with an item column (Item, Description of goods) and a quantity column (Total QTY, QTY) in the first sheet.');
       parsed.number = piNumber(rows, cat, 15);
+      parsed.date = piDate(rows, 15);
       parsed.changes = changes(parsed);
       parsed.newItems = parsed.rows.filter(function (y) { return !y.productId && y.fileQty > 0; });
       N.parsed = parsed;
       N.number = parsed.number || '';
       N.add = {};
       parsed.newItems.forEach(function (y) { N.add[y.row] = { on: false, name: clean(y.item).slice(0, 60), monthly: '' }; });
+      N.piDate = parsed.date || '';
+      N.piTotal = parsed.total != null ? String(parsed.total) : '';
+      if (parsed.date && !N.etaTyped) N.eta = C.E.addMonths(parsed.date, s.leadMonths);
       N.useCat = !!cat;
-      N.saveDrive = drive();
-      N.template = parsed.compat && drive();
     } catch (e) {
       N.error = 'Could not read ' + file.name + ': ' + e.message;
     }
     N.reading = false;
     rerender();
+  }
+
+  // Her order folders in the supplier's Direct imports folder, newest first. The one named for the next order is picked.
+  async function loadFolders() {
+    var id = N.supplier, s = sup(id);
+    N.folders = null; N.folderErr = null;
+    if (!canDrive(id)) return;
+    N.foldersLoading = true; rerender();
+    try {
+      var out = await C.API.driveRead('folders', parentFolder(id));
+      if (!N || N.supplier !== id) return;
+      N.folders = out.folders || [];
+      if (!N.folder) {
+        var want = nextOrderNo(s);
+        var hit = want && N.folders.filter(function (f) { return orderNoIn(f.name) === want; })[0];
+        if (hit) N.folder = hit.id;
+      }
+    } catch (e) {
+      if (N && N.supplier === id) N.folderErr = 'Could not list the folders: ' + e.message;
+    }
+    if (N && N.supplier === id) { N.foldersLoading = false; rerender(); }
+  }
+  function folderById(id) { return ((N && N.folders) || []).filter(function (f) { return f.id === id; })[0]; }
+
+  // For Update PI: the PI date and total of a file, read the same way as here
+  function facts(rows, supplierId) {
+    var P = readPi(rows, sup(supplierId), (S().data.catalogue || {})[supplierId]);
+    return { date: piDate(rows, 15), total: P ? P.total : null, lineSum: P ? P.lineSum : null };
+  }
+  // For Update PI, when the file is in no layout it knows: the products and quantities, read by the header row like here
+  function orderLinesOf(rows, supplierId) {
+    var cat = (S().data.catalogue || {})[supplierId], P = readPi(rows, sup(supplierId), cat);
+    if (!P) return null;
+    var lines = [], unmatched = [];
+    P.rows.forEach(function (y) {
+      if (!(y.fileQty > 0)) return;
+      if (!y.productId) { unmatched.push(y.item); return; }
+      lines.push({ productId: y.productId, qty: Math.round(y.fileQty / (y.piecesPerUnit || 1)), fileQty: y.fileQty });
+    });
+    return { lines: lines, unmatched: unmatched, number: piNumber(rows, cat, 15) };
   }
 
   // ------------------------------------------------------------------ the panel
@@ -224,7 +309,7 @@
     if (!N) return '';
     var sups = S().data.suppliers, s = sup(N.supplier), cat = (S().data.catalogue || {})[N.supplier];
     var html = '<section class="panel new-order" aria-labelledby="no-title"><h2 id="no-title">New order from a PI</h2>' +
-      '<p class="note-line">Upload the supplier\'s PI (.xlsx). Its PI number and quantities make the order; its carton sizes, CBM and prices update Build order. Nothing is written until you press Create order.</p>' +
+      '<p class="note-line">Upload the confirmed PI (.xlsx) and pick the order\'s folder in Google Drive. Its PI number, date and quantities make the order; its carton sizes, CBM and prices update Build order; the PI is added to the folder. Nothing is written until you press Create order.</p>' +
       '<div class="no-fields">' +
         '<label class="field">Supplier<select data-no="supplier">' + sups.map(function (x) {
           return '<option value="' + esc(x.id) + '"' + (x.id === N.supplier ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select></label>' +
@@ -235,11 +320,16 @@
     var P = N.parsed;
     if (P) {
       var lines = orderLines();
-      html += '<div class="no-fields">' +
+      html += folderHTML(s) + '<div class="no-fields">' +
           '<label class="field">PI number' + (P.number ? '' : ' (not found in the file: type it)') + '<input type="text" data-no="number" value="' + esc(N.number) + '" required></label>' +
-          '<label class="field">Order<input type="text" data-no="orderNo" value="' + esc(N.orderNo != null ? N.orderNo : nextOrderNo(s)) + '" placeholder="for example 26th"></label>' +
-          '<label class="field">Expected in Lucknow<input type="date" data-no="eta" value="' + esc(N.eta || C.E.addMonths(S().data.asOf, s.leadMonths)) + '"></label>' +
+          '<label class="field">PI date' + (P.date ? '' : ' (not found: type it)') + '<input type="date" data-no="piDate" value="' + esc(N.piDate) + '"></label>' +
+          '<label class="field">PI total, USD<input type="number" min="0" step="0.01" data-no="piTotal" value="' + esc(N.piTotal) + '"></label>' +
+          '<label class="field">Order<input type="text" data-no="orderNo" value="' + esc(orderNoNow(s)) + '" placeholder="for example 26th"></label>' +
+          '<label class="field">Expected in Lucknow<input type="date" data-no="eta" value="' + esc(etaNow(s)) + '"></label>' +
         '</div>' +
+        '<p class="note-line">Expected in Lucknow is the PI date plus ' + esc(C.firstName(s)) + '\'s ' + s.leadMonths + ' months; change it if she has given a date.' +
+          (P.total != null && P.lineSum && Math.abs(P.total - P.lineSum) > 0.5 ? ' The PI\'s Total row says $' + C.fmt(P.total) + ', its lines add up to $' + C.fmt(P.lineSum) + ': check which is right.' : '') +
+          ' The PI total is what the request letters are worked out from.</p>' +
         '<h3>On this PI</h3><div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th class="r">Qty (our packs)</th><th class="r">On the PI</th></tr></thead><tbody>' +
         lines.map(function (l) {
           return '<tr><td>' + esc(l.name) + (l.isNew ? ' <span class="tag">new</span>' : '') + '</td><td class="r">' + C.fmt(l.qty) + '</td><td class="r">' + C.fmt(l.fileQty) + '</td></tr>';
@@ -274,16 +364,6 @@
             (P.newItems.length ? ', and the new products added above' : '') + ')</label>';
       }
 
-      html += (!drive() ? '' : '<h3>Google Drive</h3>' + (C.API.writes
-        ? '<label class="check"><input type="checkbox" data-no="saveDrive"' + (N.saveDrive ? ' checked' : '') + '> Save this PI to Google Drive (Kiddough PIs / ' + esc(s.name) + ')</label>' +
-          (cat ? '<label class="check"><input type="checkbox" data-no="template"' + (N.template ? ' checked' : '') + (N.saveDrive && N.useCat && P.compat ? '' : ' disabled') +
-            '> Use it as ' + esc(C.firstName(s)) + '\'s template in Build order (PO and suggested PI downloads fill this file, new lines included)</label>' +
-            (P.compat ? '' : '<p class="note-line">' + (P.columnsOk
-                ? 'It doesn\'t have all of ' + esc(C.firstName(s)) + '\'s ' + cat.rows.length + ' lines (' + P.dropped.length + ' missing), so it can\'t be the template: Build order would lose them.'
-                : 'Its columns are not where ' + esc(C.firstName(s)) + '\'s template has them (quantity in column ' + String.fromCharCode(65 + P.layout.qty) +
-                  ', the template\'s in column ' + esc((cat.cells || {}).qty || '?') + '), so it can\'t be the template.') +
-              ' Its numbers still update Build order on her current template; a new product from it is counted there but left out of the downloads.</p>') : '')
-        : '<p class="note-line">Saving to Google Drive needs the live sheet (the site through the Worker).</p>'));
 
       html += '<p class="error" id="no-err" role="alert"></p><div class="order-actions">' +
         '<button type="button" class="btn primary" data-act="no-create">Create order</button>' +
@@ -292,6 +372,29 @@
       html += '<div class="order-actions"><button type="button" class="btn quiet" data-act="no-cancel">Cancel</button></div>';
     }
     return html + '</section>';
+  }
+
+  function orderNoNow(s) {
+    if (N.orderNo != null) return N.orderNo;
+    var f = folderById(N.folder);
+    return (f && orderNoIn(f.name)) || nextOrderNo(s);
+  }
+  function etaNow(s) { return N.eta || C.E.addMonths(N.piDate || S().data.asOf, s.leadMonths); }
+
+  // The order's folder: one of the folders she made in the supplier's Direct imports folder
+  function folderHTML(s) {
+    var h = '<h3>Order folder in Google Drive</h3>';
+    if (!C.API.writes) return h + '<p class="note-line">Linking the order\'s Drive folder needs the live sheet (the site through the Worker). The order is made without one.</p>';
+    if (!parentFolder(s.id)) return h + '<p class="note-line warn">' + esc(C.firstName(s)) + '\'s folder in Direct imports is not set yet (Products and rules, Order folders). The order is made without a folder; link it later from the order.</p>';
+    if (N.foldersLoading) return h + '<p class="note-line">Reading ' + esc(C.firstName(s)) + '\'s folders…</p>';
+    if (N.folderErr) return h + '<p class="error">' + esc(N.folderErr) + '</p><button type="button" class="btn quiet" data-act="no-folders">Try again</button>';
+    var list = N.folders || [];
+    if (!list.length) return h + '<p class="note-line warn">No folder in ' + esc(C.firstName(s)) + '\'s Direct imports folder yet. Make the order\'s folder in Drive, then <button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></p>';
+    var f = folderById(N.folder);
+    return h + '<div class="no-fields"><label class="field grow">Folder (newest first)<select data-no="folder"><option value="">Pick the folder you made for this order</option>' +
+      list.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === N.folder ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') +
+      '</select></label><button type="button" class="btn quiet" data-act="no-folders">Read the folders again</button></div>' +
+      (f ? '<p class="note-line">The PI is added to <a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>, and mail documents for this order go there too.</p>' : '');
   }
 
   // the order's lines: products already on the site, plus the new ones ticked to add
@@ -330,10 +433,14 @@
   async function create() {
     var err = document.getElementById('no-err'), btn = document.querySelector('[data-act="no-create"]');
     var s = sup(N.supplier), P = N.parsed, cat = (S().data.catalogue || {})[N.supplier];
-    var number = clean(N.number), orderNo = clean(N.orderNo != null ? N.orderNo : nextOrderNo(s));
-    var eta = N.eta || C.E.addMonths(S().data.asOf, s.leadMonths);
+    var number = clean(N.number), orderNo = clean(orderNoNow(s));
+    var eta = etaNow(s), piTotal = num(N.piTotal), folder = folderById(N.folder);
     var fail = function (m) { err.textContent = m; };
     if (!number) return fail('Type the PI number.');
+    if (!N.piDate) return fail('Type the PI date.');
+    if (canDrive(s.id) && N.folders && N.folders.length && !folder) return fail('Pick the order\'s folder in Google Drive.');
+    var linked = S().data.orders.filter(function (o) { return folder && o.folder === folder.id; })[0];
+    if (linked) return fail(folder.name + ' is already the folder of ' + C.firstName(sup(linked.supplier) || s) + '\'s ' + C.orderLabel(linked) + '.');
     if (!orderNo) return fail('Type the order (for example ' + (s.nextOrderNo ? C.ordinal(s.nextOrderNo) : '26th') + ').');
     var same = S().data.orders.filter(function (o) { return String(o.ref || '').toUpperCase() === number.toUpperCase(); })[0];
     if (same) return fail('There is already an order with PI ' + number + ' (' + C.orderLabel(same) + '). Use Update PI on that order instead.');
@@ -345,7 +452,6 @@
     var clash = adds.filter(function (y) { return names[low(N.add[y.row].name)]; })[0];
     if (clash) return fail('"' + N.add[clash.row].name + '" is already a product of ' + C.firstName(s) + '. Pick another name, or untick it.');
     var useCat = !!(cat && N.useCat);
-    var asTemplate = !!(useCat && N.saveDrive && N.template && P.compat && drive());
     var lines = orderLines();
     if (!lines.length) return fail('No line on this PI has a quantity for a product on the site.');
 
@@ -353,15 +459,7 @@
     var done = [];
     var step = function (t) { btn.textContent = t; };
     try {
-      // 1. Google Drive
-      var saved = null;
-      if (N.saveDrive && drive()) {
-        step('Saving the PI to Google Drive…');
-        saved = await C.API.savePiFile({ supplierId: s.id, supplier: s.name, piNo: number, orderId: s.id + '-' + slug(number).replace(/-/g, ''),
-          fileName: N.fileName, data: await fileBase64(N.file), template: false });
-        done.push('PI saved to Google Drive');
-      }
-      // 2. new products
+      // 1. new products
       var newIds = {};
       for (var i = 0; i < adds.length; i++) {
         var y = adds[i], a = N.add[y.row], pieces = y.piecesPerUnit || 1;
@@ -376,34 +474,42 @@
         y.productId = id; y.productName = rec.name;
         done.push(rec.name + ' added');
       }
-      // 3. Build order lines
+      // 2. Build order lines (her lines keep their rows; the PI's numbers go on them)
       if (useCat) {
         step('Updating Build order…');
-        var rows = catalogueRows(P, cat, asTemplate && !!saved);
-        // the lines and the Template mark go in one write, so Build order never fills a file its lines don't fit
-        await C.API.setCatalogue(s.id, rows, true, asTemplate && saved ? saved.fileId : null);
+        var rows = catalogueRows(P, cat);
+        await C.API.setCatalogue(s.id, rows);
         cat.rows = rows.map(function (x) { return Object.assign({}, x); }).sort(function (a, b) { return a.row - b.row; });
-        if (asTemplate && saved) {
-          cat.templateFile = { id: saved.fileId, name: N.fileName, piNo: number, savedOn: new Date().toISOString().slice(0, 16).replace('T', ' '), url: saved.url };
-          var inFile = cat.rows.filter(function (x) { return x.row < 900; });
-          cat.firstRow = inFile[0].row; cat.lastRow = inFile[inFile.length - 1].row; cat.totalsRow = cat.lastRow + 1;
-        }
         done.push('Build order updated');
       }
-      // 4. the order
+      // 3. the order
       step('Creating the order…');
       var order = { id: s.id + '-' + slug(number).replace(/-/g, ''), supplier: s.id, no: orderNo, ref: number, stage: 0, eta: eta,
         docs: { insurance: false, hdfc: false, tlx: false, pl: false, boe: false, ewaybill: false },
-        pending: 'Set the stage it is at now (Update status)', log: ['PI ' + number + ' uploaded on the website (' + N.fileName + ')'] };
+        pending: 'Set the stage it is at now (Update status)', log: ['PI ' + number + ' of ' + C.E.fmtDate(N.piDate) + ' uploaded on the website (' + N.fileName + ')'],
+        piDate: N.piDate };
+      if (piTotal != null) order.piTotal = piTotal;
+      if (folder) order.folder = folder.id;
       var ol = lines.map(function (l) { return { productId: l.isNew ? newIds[l.row] : l.pid, qty: l.qty }; }).filter(function (l) { return l.productId && l.qty > 0; });
       await C.API.createOrder(order, ol);
       S().data.orders.push(order);
       ol.forEach(function (l) { var p = productById(l.productId); if (p) p.onOrder = (p.onOrder || []).concat([{ order: order.id, qty: l.qty, desk: true }]); });
       if (s.nextOrderNo && /^\d+/.test(orderNo) && parseInt(orderNo, 10) >= s.nextOrderNo) s.nextOrderNo = parseInt(orderNo, 10) + 1;
+      done.push('order created');
+      // 4. the PI into the order's folder (the order is made even if this fails: it can be added again from the order)
+      var fileNote = '';
+      if (folder) {
+        step('Adding the PI to ' + folder.name + '…');
+        try {
+          var saved = await C.API.saveToFolder({ folderId: folder.id, orderId: order.id, fileName: N.fileName, data: await fileBase64(N.file),
+            mimeType: N.file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', from: 'website' });
+          fileNote = saved && saved.skipped ? ' The PI was already in ' + folder.name + '.' : ' PI added to ' + folder.name + '.';
+        } catch (e2) { fileNote = ' The PI was NOT added to ' + folder.name + ' (' + C.conflictText(e2) + '): put it there by hand.'; }
+      }
       N = null;
       C.recompute(); C.render();
       C.toast(C.firstName(s) + '\'s ' + C.orderLabel(order) + ' created for PI ' + number + ' with ' + ol.length + ' products' +
-        (done.length ? ' (' + done.join(', ') + ')' : '') + (C.API.writes ? '. Written to the sheet.' : '.'));
+        (done.length > 1 ? ' (' + done.slice(0, -1).join(', ') + ')' : '') + (C.API.writes ? '. Written to the sheet.' : '.') + fileNote);
     } catch (e) {
       btn.disabled = false; btn.textContent = label;
       fail((done.length ? 'Done so far: ' + done.join(', ') + '. Then: ' : 'Nothing was written. ') + C.conflictText(e));
@@ -457,10 +563,11 @@
       var act = el.dataset.act;
       if (act === 'no-open') {
         var china = S().data.suppliers.filter(function (x) { return (S().data.catalogue || {})[x.id]; })[0] || S().data.suppliers[0];
-        N = { supplier: china.id }; rerender();
+        N = { supplier: china.id }; rerender(); loadFolders();
         var p = document.querySelector('.new-order'); if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       if (act === 'no-cancel') { N = null; rerender(); }
+      if (act === 'no-folders' && N) loadFolders();
       if (act === 'no-create') create();
       if (act === 'ap-add') addProduct();
     });
@@ -468,23 +575,23 @@
       var el = ev.target;
       if (!N || !el.closest || !el.closest('.new-order')) return;
       var k = el.dataset.no;
-      if (k === 'supplier') { N = { supplier: el.value }; rerender(); }
+      if (k === 'supplier') { N = { supplier: el.value }; rerender(); loadFolders(); }
       else if (k === 'file' && el.files && el.files[0]) readFile(el.files[0]);
-      else if (k === 'useCat' || k === 'saveDrive' || k === 'template') {
-        N[k] = el.checked;
-        if ((k === 'saveDrive' || k === 'useCat') && !el.checked) N.template = false;
-        rerender();
-      } else if (el.dataset.noAdd) { N.add[el.dataset.noAdd].on = el.checked; rerender(); }
+      else if (k === 'folder') { N.folder = el.value; rerender(); }
+      else if (k === 'piDate') { N.piDate = el.value; if (!N.etaTyped && el.value) N.eta = C.E.addMonths(el.value, sup(N.supplier).leadMonths); rerender(); }
+      else if (k === 'useCat') { N[k] = el.checked; rerender(); }
+      else if (el.dataset.noAdd) { N.add[el.dataset.noAdd].on = el.checked; rerender(); }
     });
     document.addEventListener('input', function (ev) {
       var el = ev.target;
       if (!N || !el.closest || !el.closest('.new-order')) return;
       var k = el.dataset.no;
-      if (k === 'number' || k === 'orderNo' || k === 'eta') N[k] = el.value;
+      if (k === 'number' || k === 'orderNo' || k === 'eta' || k === 'piTotal') N[k] = el.value;
+      if (k === 'eta') N.etaTyped = true;
       if (el.dataset.noName) N.add[el.dataset.noName].name = el.value;
       if (el.dataset.noMonthly) N.add[el.dataset.noMonthly].monthly = el.value;
     });
   }
 
-  root.NewOrder = { init: init, panelHTML: panelHTML, buttonHTML: buttonHTML, addProductHTML: addProductHTML, isOpen: function () { return !!N; }, readFile: readFile, _state: function () { return N; } };
+  root.NewOrder = { init: init, panelHTML: panelHTML, buttonHTML: buttonHTML, addProductHTML: addProductHTML, isOpen: function () { return !!N; }, readFile: readFile, isoDate: isoDate, facts: facts, orderLinesOf: orderLinesOf, orderNoIn: orderNoIn, _state: function () { return N; } };
 })(window);

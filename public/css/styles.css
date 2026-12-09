@@ -509,3 +509,9 @@ a.btn.pay-go { text-decoration: none; color: #fff; }
 .no-new-row .sub { flex: 1 1 100%; }
 .no-changes ul { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; }
 .new-order .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+
+/* the order's Google Drive folder */
+.folder-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.folder-line details { flex: 1 1 100%; }
+.folder-files { margin: 6px 0 0; padding-left: 18px; }
+.folder-files li { margin: 2px 0; }

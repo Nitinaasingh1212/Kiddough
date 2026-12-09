@@ -115,7 +115,7 @@ function withOrderFields(customFields, pending) {
     ['Invoice Number (Commercial/Performa pls attach)', pi],
     ['Special Ref to be mentioned in SWIFT', pi],                     // the PI number alone, no "PI NO."
     ['Part Payment done earlier', pending.order ? (letter === 2 ? 'Yes' : 'No') : ''],
-    ['Goods Description', o.goods],
+    ['Goods Description', o.goods || 'Baby Products'],
     // 3.1.1: the proforma invoice is attached to every request letter (1st and 2nd)
     ['Please tick documents to be attached with application', PROFORMA_DOC]
   ].filter((x) => x[1] != null && String(x[1]).trim() !== '');
