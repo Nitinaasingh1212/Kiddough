@@ -788,7 +788,8 @@
       return parts.join(' ');
     }
     var cents = Math.round((Number(v) || 0) * 100), d = Math.floor(cents / 100), c = cents % 100;
-    return 'US Dollars ' + whole(d) + (c ? ' and Cents ' + whole(c) : '') + ' Only';
+    // the way the bank form is filled: "Five Thousand One Hundred Fifty Four dollars and Forty Eight cents Only"
+    return whole(d) + (d === 1 ? ' dollar' : ' dollars') + (c ? ' and ' + whole(c) + (c === 1 ? ' cent' : ' cents') : '') + ' Only';
   }
 
   function money(v) { return (Math.round((Number(v) || 0) * 100) / 100).toFixed(2); }

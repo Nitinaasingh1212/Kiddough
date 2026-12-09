@@ -36,9 +36,10 @@
     { no: '3.2', is: 'currency', value: 'USD' },
     { no: '3.3', starts: 'total amount to be remitted', has: 'figures', from: 'order', key: 'remit' },
     { no: '3.4', starts: 'total amount to be remitted', has: 'words', from: 'order', key: 'remitWords' },
+    { no: '3.7', is: 'account to be debited inr a/c', value: CHARGES_ACCOUNT },             // shows once 3.1 = INR Account; the same account
     { no: '3.9', starts: 'account to be debited for charges', value: CHARGES_ACCOUNT },
     { no: '3.10', starts: 'details of bank guarantee', value: 'NA' },
-    { no: '3.1.1', starts: 'please tick documents to be attached', value: PROFORMA_DOC },
+    { no: '3.1.1', starts: 'please tick documents to be attached', value: 'Proforma Invoice' },   // always, on both letters
     // 4 Beneficiary/Bank Details (4.6 to 4.8 stay blank)
     { no: '4.1', is: 'beneficiary name and address', from: 'profile' },
     { no: '4.2', is: 'beneficiary country', from: 'profile' },
