@@ -58,8 +58,10 @@ const TABS = {
   builds: 'PO builds',                       // PO / suggested PI quantities saved from the Build order screen
   deskProducts: 'Desk products',             // products added on the website
   deskSettings: 'Desk settings',             // shared settings: supplier folders in Google Drive
-  orderFiles: 'Order files'                  // files put into order folders in Google Drive
+  orderFiles: 'Order files',                // files put into order folders in Google Drive
+  deskLines: 'Desk order lines'              // quantities of an order that has no free order column (J:M) yet; rows only added
 };
+const LINE_HEAD = ['Order id', 'Supplier', 'Item', 'Qty', 'Added on', 'Added by', 'Note'];
 
 // Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
 // H, I and N hold her formulas: this script never writes to them.
@@ -153,6 +155,7 @@ function doGet(e) {
       catalogue: readTable(ss, TABS.catalogue, CAT_HEAD, ['supplier', 'row', 'no', 'item', 'desc', 'asin', 'productId', 'perCarton',
         'piecesPerUnit', 'cartonSize', 'cbm', 'nw', 'gw', 'price', 'note']),
       deskSettings: readSettings(ss),
+      deskLines: readTable(ss, TABS.deskLines, LINE_HEAD, ['orderId', 'supplier', 'item', 'qty', 'addedOn', 'addedBy', 'note']),
       orderFiles: readTable(ss, TABS.orderFiles, FILE_HEAD, ['id', 'orderId', 'folderId', 'name', 'size', 'from', 'mailId', 'url', 'savedOn', 'savedBy']),
       deskProducts: readTable(ss, TABS.deskProducts, PRODUCT_HEAD, ['id', 'supplierId', 'supplier', 'name', 'asin', 'cartonQty', 'roundTo', 'priceUsd',
         'minQty', 'addedOn', 'addedBy']),
@@ -282,6 +285,7 @@ function doPost(e) {
     else if (body.action === 'saveBuild') out = saveBuild(ctx, body);
     else if (body.action === 'saveToFolder') out = saveToFolder(ctx, body);
     else if (body.action === 'setSetting') out = setSetting(ctx, body);
+    else if (body.action === 'moveToColumn') out = moveToColumn(ctx, body);
     else if (body.action === 'addProduct') out = addProduct(ctx, body);
     else if (body.action === 'requestMailSync') out = requestMailSync(ctx, body);
     else if (body.action === 'mailSyncStatus') out = mailSyncStatus(ctx, body);
@@ -607,10 +611,19 @@ function mailState(ctx, b) {
 // A new supplier order, from an accepted PI mail: quantities into a free order column,
 // a row in "order tracking", and a row in "Desk orders".
 function newOrder(ctx, b) {
-  need(b, ['orderId', 'supplier', 'orderNo', 'slot']);
+  need(b, ['orderId', 'supplier', 'orderNo']);
   const n = leadingInt(b.orderNo);
   const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
   if (findRow(desk, 1, b.orderId)) throw new Error(b.supplier + '\'s ' + b.orderNo + ' order is already in the Desk orders tab.');
+  if (b.slot == null || b.slot === '') {
+    // all four order columns are in use: the quantities go to Desk order lines until a column is free (moveToColumn)
+    const added = addDeskLines_(ctx, b, b.lines || [], 'PI received, no free order column');
+    upsertDeskOrder(ctx, desk, b, { stage: b.stage, eta: b.eta, pending: b.pending, docs: b.docs, log: b.log,
+      folder: b.folder, piDate: b.piDate, piTotal: b.piTotal });
+    const tracking = addTrackingLine(ctx, b, (b.trackingLine || 'PI received, order added from the website') +
+      '. No free order column in the sheet yet: quantities kept in Desk order lines');
+    return { column: null, lines: added, tracking: tracking };
+  }
 
   const sec = section(ctx.ss, b.supplier);
   const col = slotColumn(b.slot);
@@ -631,12 +644,45 @@ function newOrder(ctx, b) {
   return { column: colLetter(col), lines: lines.length, tracking: tracking };
 }
 
+// Quantities of an order with no order column: one row each in Desk order lines (the newest row of an item counts)
+function addDeskLines_(ctx, b, lines, note) {
+  const sh = ensureTab(ctx.ss, TABS.deskLines, LINE_HEAD, [1]);
+  const rows = lines.map(function (l) { return [b.orderId, b.supplier, l.item, Math.round(num(l.qty) || 0), stamp(ctx), ctx.who, note || '']; })
+    .filter(function (r) { return r[2]; });
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, LINE_HEAD.length).setValues(rows);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.deskLines, b.orderId, '', '', rows.length + ' lines']);
+  return rows.length;
+}
+
+// An order kept in Desk order lines gets a free order column: its quantities are written there (only into an empty column)
+function moveToColumn(ctx, b) {
+  need(b, ['orderId', 'supplier', 'orderNo', 'slot', 'lines']);
+  const sec = section(ctx.ss, b.supplier);
+  const col = slotColumn(b.slot);
+  const used = sec.rows.filter(function (row) { return num(sec.values[row - 1][col - 1]) > 0; });
+  if (used.length) {
+    throw conflict('The ' + label(sec, col) + ' column for ' + b.supplier + ' already has quantities, so nothing was moved.',
+      used.slice(0, 5).map(function (row) { return sec.values[row - 1][COL.item - 1] + ': ' + sec.values[row - 1][col - 1]; }));
+  }
+  const n = leadingInt(b.orderNo);
+  const lines = b.lines.map(function (l) { return { row: itemRow(sec, l.item), item: l.item, qty: Math.round(num(l.qty) || 0) }; })
+    .filter(function (l) { return l.qty > 0; });
+  if (n) setCell(ctx, sec.sh, sec.head, col, 'order ' + n, '(titles above ' + b.supplier + ')');
+  lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty, l.item); });
+  const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  upsertDeskOrder(ctx, desk, b, {});
+  const tracking = addTrackingLine(ctx, b, 'Quantities put in the ' + label(sec, col) + ' order column');
+  return { column: colLetter(col), lines: lines.length, tracking: tracking };
+}
+
 // Stage, expected date, next step, documents, notes, and optionally PI quantities for an order already there.
 function updateOrder(ctx, b) {
   need(b, ['orderId', 'supplier']);
   let lines = [];
-  if (b.lines && b.lines.length) {
-    if (b.slot == null) throw new Error('This order has no order column in the sheet yet, so its quantities can\'t be written.');
+  if (b.lines && b.lines.length && (b.slot == null || b.slot === '')) {
+    lines = b.lines;                                   // no order column yet: the new quantities are added to Desk order lines
+    addDeskLines_(ctx, b, b.lines, 'Updated quantities');
+  } else if (b.lines && b.lines.length) {
     const sec = section(ctx.ss, b.supplier);
     const col = slotColumn(b.slot);
     const clashes = [];

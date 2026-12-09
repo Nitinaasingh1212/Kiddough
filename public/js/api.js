@@ -300,17 +300,29 @@
     },
     createOrder: async function (order, lines) {
       if (!WRITES) return mock.createOrder(order, lines);
-      var slot = freeSlot(order);
-      if (slot == null) {
-        throw new Error('All four order columns for ' + supplierOf(order).name + ' are in use. Mark one of those orders arrived first.');
-      }
+      // no free order column (all four in use): the order is made, its quantities kept in Desk order lines
+      var slot = freeSlot(order), E = root.ReorderEngine;
+      var money = function (v) { return '$' + (Math.round(v * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+      var what = ['PI ' + (order.ref || '') + (order.piDate ? ' of ' + E.fmtDate(order.piDate) : '') + ' received',
+        lines.length ? lines.length + ' products' : '', order.piTotal ? 'total ' + money(order.piTotal) : '',
+        order.eta ? 'expected in Lucknow ' + E.fmtDate(order.eta) : ''].filter(Boolean).join(', ');
       return sheetWrite('newOrder', Object.assign(orderCtx(order), {
         slot: slot,
         stage: stageName(order, order.stage || 0), eta: order.eta, pending: order.pending, docs: order.docs, log: order.log,
         folder: order.folder || '', piDate: order.piDate || '', piTotal: order.piTotal != null ? order.piTotal : '',
         lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }),
-        trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
+        trackingLine: what + '. Order added from the website'
       }));
+    },
+    // the order column a new order would get, or null when all four are in use
+    freeSlotFor: function (order) { return WRITES ? freeSlot(order) : 0; },
+    // an order kept in Desk order lines moves into a free order column
+    moveToColumn: function (order, lines) {
+      if (!WRITES) return Promise.reject(new Error('Order columns need the live sheet.'));
+      var slot = freeSlot(order);
+      if (slot == null) return Promise.reject(new Error('All four order columns for ' + supplierOf(order).name + ' are still in use.'));
+      return sheetWrite('moveToColumn', Object.assign(orderCtx(order), { slot: slot,
+        lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }) }));
     },
     // Build order drafts: into the PO builds tab
     saveBuild: function (b) { return WRITES ? sheetWrite('saveBuild', b) : mock.saveBuild(b); },

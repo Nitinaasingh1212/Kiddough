@@ -931,7 +931,7 @@
       }).join('') + '</div>' : '') +
       (o.pending ? '<p class="next"><b>Next:</b> ' + esc(o.pending) + '</p>' : '') +
       (o.log && o.log.length ? '<p class="note-line">' + esc(o.log.join('. ')) + '.</p>' : '') +
-      folderLineHTML(o, sup) +
+      folderLineHTML(o, sup) + deskLinesHTML(o, sup) +
       (o.noLines
         ? '<p class="note-line">The planning sheet has no product quantities for this order, so it is not counted as on order yet.</p>'
         : lines.length ? '<details><summary>Products in this order (' + lines.length + ')</summary><ul>' +
@@ -947,6 +947,26 @@
           (o.inSheet && o.inSheet.by ? '<span class="note-line">Last saved to the sheet by ' + esc(o.inSheet.by) + (o.inSheet.on ? ', ' + esc(o.inSheet.on) : '') + '</span>' : '') +
           '</div>') +
     '</article>';
+  }
+
+  // ---------- An order whose quantities are in Desk order lines (no free order column in the sheet when it was made) ----------
+  function deskLinesHTML(o, sup) {
+    if (!API.writes || !(S.data.deskLineOrders || {})[o.id]) return '';
+    var free = API.freeSlotFor ? API.freeSlotFor(o) : null;
+    return '<p class="note-line warn">' + esc(firstName(sup)) + '\'s four order columns in the sheet were all in use, so this order\'s quantities are kept in the ' +
+      '<b>Desk order lines</b> tab. They count on the order list as usual. ' +
+      (free != null ? 'A column is free now: <button type="button" class="btn small" data-act="to-column" data-id="' + esc(o.id) + '">Put in an order column</button>'
+        : 'When one of her orders arrives (Mark arrived in Lucknow), put this one in its column from here.') + '</p>';
+  }
+  async function moveToColumn(id) {
+    var o = S.ordersById[id];
+    var lines = [];
+    S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { if (l.order === id && l.qty > 0) lines.push({ productId: p.id, qty: l.qty }); }); });
+    try {
+      var out = await API.moveToColumn(o, lines);
+      toast(orderLabel(o) + ': ' + lines.length + ' quantities put in column ' + (out && out.column ? out.column : '') + ' of the sheet.');
+      reloadFromSheet();
+    } catch (e) { toast('Not moved: ' + conflictText(e)); }
   }
 
   // ---------- The order's folder in Google Drive (Direct imports / supplier / her folder for this order) ----------
@@ -2078,6 +2098,7 @@
       case 'reply-send': busy(el, sendReply(id)); break;
       case 'pi-new-order': busy(el, newOrderFromPi(id)); break;
       case 'folder-files': loadFolderFiles(id); break;
+      case 'to-column': busy(el, moveToColumn(id)); break;
       case 'folder-link': S.linkingFolder = id; var lo = S.ordersById[id]; if (lo && !S.folderLists[lo.supplier]) loadFolderList(lo.supplier); else renderOrders(); break;
       case 'folder-link-cancel': S.linkingFolder = null; renderOrders(); break;
       case 'folder-link-save': busy(el, linkFolder(id)); break;

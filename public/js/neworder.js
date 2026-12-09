@@ -561,7 +561,9 @@
       if (piTotal != null) order.piTotal = piTotal;
       if (folder) order.folder = folder.id;
       var ol = lines.map(function (l) { return { productId: l.isNew ? newIds[l.row] : l.pid, qty: l.qty }; }).filter(function (l) { return l.productId && l.qty > 0; });
+      var noColumn = C.API.freeSlotFor && C.API.writes && C.API.freeSlotFor(order) == null;
       await C.API.createOrder(order, ol);
+      if (noColumn) { S().data.deskLineOrders = S().data.deskLineOrders || {}; S().data.deskLineOrders[order.id] = true; }
       S().data.orders.push(order);
       ol.forEach(function (l) { var p = productById(l.productId); if (p) p.onOrder = (p.onOrder || []).concat([{ order: order.id, qty: l.qty, desk: true }]); });
       if (s.nextOrderNo && /^\d+/.test(orderNo) && parseInt(orderNo, 10) >= s.nextOrderNo) s.nextOrderNo = parseInt(orderNo, 10) + 1;
@@ -579,7 +581,8 @@
       N = null;
       C.recompute(); C.render();
       C.toast(C.firstName(s) + '\'s ' + C.orderLabel(order) + ' created for PI ' + number + ' with ' + ol.length + ' products' +
-        (done.length > 1 ? ' (' + done.slice(0, -1).join(', ') + ')' : '') + (C.API.writes ? '. Written to the sheet.' : '.') + fileNote);
+        (done.length > 1 ? ' (' + done.slice(0, -1).join(', ') + ')' : '') + (C.API.writes ? '. Written to the sheet' +
+          (noColumn ? ' (all four order columns are in use: its quantities are in the Desk order lines tab until one is free)' : '') + '.' : '.') + fileNote);
     } catch (e) {
       btn.disabled = false; btn.textContent = label;
       fail((done.length ? 'Done so far: ' + done.join(', ') + '. Then: ' : 'Nothing was written. ') + C.conflictText(e));

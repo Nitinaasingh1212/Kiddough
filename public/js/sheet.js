@@ -150,6 +150,17 @@
     if (found.length) report.foundOrders = found;
     var archived = {};
     (feed.archived || []).forEach(function (id) { archived[id] = true; });
+    // orders with no order column (all four were in use): their quantities from Desk order lines, the newest row of each item
+    var inColumn = {};
+    Object.keys(cols).forEach(function (k) { (cols[k] || []).forEach(function (id) { if (id) inColumn[id] = true; }); });
+    var deskQty = {};
+    (feed.deskLines || []).forEach(function (r) {
+      var id = String(r.orderId || '').trim();
+      if (!id || inColumn[id] || archived[id]) return;
+      (deskQty[norm(r.item)] = deskQty[norm(r.item)] || {})[id] = Math.round(num(r.qty) || 0);
+    });
+    data.deskLineOrders = {};
+    Object.keys(deskQty).forEach(function (k) { Object.keys(deskQty[k]).forEach(function (id) { data.deskLineOrders[id] = true; }); });
     var known = {};
     data.products.forEach(function (p) {
       var r = plan[norm(p.name)];
@@ -173,6 +184,11 @@
         return !archived[l.order] && inSheet.indexOf(l.order) < 0 && (map.indexOf(l.order) < 0 || l.desk);
       });
       p.onOrder = fromSheet.concat(kept);
+      var dq = deskQty[norm(p.name)];
+      if (dq) {
+        p.onOrder = p.onOrder.filter(function (l) { return !(l.order in dq); });
+        Object.keys(dq).forEach(function (id) { if (dq[id] > 0) p.onOrder.push({ order: id, qty: dq[id], desk: true }); });
+      }
       var f = p.asin ? amazon[p.asin] : null;
       p.amazon30 = f ? f.t30 : num(c[7]);
       p.other30 = (p.asin || p.code) ? num(c[8]) : null;
