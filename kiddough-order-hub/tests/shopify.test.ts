@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { mapShopifyStatus, normalizeShopifyOrder, shopifyPaymentMode, type ShopOrder } from '../src/worker/integrations/shopify';
+import { mapShopifyStatus, normalizeShopifyOrder, normalizeShopifyVariant, shopifyPaymentMode, type ShopOrder } from '../src/worker/integrations/shopify';
+
+describe('Shopify listings', () => {
+  it('maps a variant and skips one without SKU', () => {
+    expect(normalizeShopifyVariant({ id: 'v1', sku: ' KD-RED ', displayName: 'Play Dough - Red', price: '449.50', inventoryQuantity: 7, product: { status: 'ACTIVE', productType: 'Toys' } })).toMatchObject({
+      channelSku: 'KD-RED', title: 'Play Dough - Red', pricePaise: 44950, quantity: 7, status: 'BUYABLE,DISCOVERABLE', productType: 'Toys',
+    });
+    expect(normalizeShopifyVariant({ id: 'v2', sku: '' })).toBeNull();
+  });
+});
 
 const order: ShopOrder = {
   id: 'gid://shopify/Order/1001',

@@ -101,7 +101,7 @@ export function ListingsPage() {
               {a.last_result && !a.last_result.ok && <div className="mt-2"><Alert>Last sync failed: {a.last_result.error}</Alert></div>}
             </Card>
           ))}
-          {!data.accounts.length && <Alert kind="info">No Amazon API account yet. Add one on <Link className="underline" to="/integrations">Integrations</Link>.</Alert>}
+          {!data.accounts.length && <Alert kind="info">No Amazon or Shopify API account yet. Add one on <Link className="underline" to="/integrations">Integrations</Link>.</Alert>}
         </div>
       )}
       <div className="flex flex-wrap gap-2 text-sm">
@@ -126,7 +126,7 @@ export function ListingsPage() {
         {loading && !data ? (
           <Spinner />
         ) : !data?.listings.length ? (
-          <p className="text-sm text-slate-500">{data?.counts.all ? 'No listings match.' : 'No listings yet. Press “Sync listings now” (needs the Product Listing role on the Amazon app).'}</p>
+          <p className="text-sm text-slate-500">{data?.counts.all ? 'No listings match.' : 'No listings yet. Press “Sync listings now” (Amazon: needs the Product Listing role on the app; Shopify: needs read_products).'}</p>
         ) : (
           <div className="-mx-4 overflow-x-auto">
             <table className="w-full min-w-[900px] text-sm">

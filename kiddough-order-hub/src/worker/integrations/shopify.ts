@@ -11,6 +11,7 @@ import { normalizeShopDomain, type AccountRow } from './health';
 import { cachedToken, ChannelApiError, credKey, dropToken, errText, fetchRetry, toIso, toPaise } from './http';
 import { getCredentials } from './secrets';
 import type { NormalizedOrder, NormalizedOrderItem, OrderStatus } from './types';
+import type { NormalizedListing } from './amazon-listings';
 
 /** 25 orders × up to 30 line items stays well inside Shopify's 1000-point query cost limit. */
 const PAGE_SIZE = 25;
@@ -137,7 +138,7 @@ export function normalizeShopifyOrder(o: ShopOrder): NormalizedOrder {
 }
 
 // ── API ──
-async function shopifyToken(account: AccountRow, env: Env, shop: string): Promise<string> {
+export async function shopifyToken(account: AccountRow, env: Env, shop: string): Promise<string> {
   const { ADMIN_TOKEN: adminToken, CLIENT_ID: clientId, CLIENT_SECRET: clientSecret } = await getCredentials(env, account.id, ['ADMIN_TOKEN', 'CLIENT_ID', 'CLIENT_SECRET']);
   if (adminToken) return adminToken;
   if (!clientId || !clientSecret) throw new ChannelApiError('NOT_CONFIGURED: give an Admin API access token, or Client ID + Client secret', 0, false);
@@ -238,4 +239,81 @@ export async function fetchShopifyOrders(env: Env, account: AccountRow, cursorIn
     }
   }
   return { orders, next: cursor, pages, more, piiMissing };
+}
+
+// ── listings (product variants) for SKU mapping ──
+interface ShopVariant {
+  id: string;
+  sku?: string | null;
+  displayName?: string;
+  price?: string | null;
+  inventoryQuantity?: number | null;
+  updatedAt?: string;
+  product?: { status?: string; productType?: string | null } | null;
+}
+
+const VARIANTS_QUERY = `query Variants($first: Int!, $after: String) {
+  productVariants(first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id sku displayName price inventoryQuantity updatedAt product { status productType } }
+  }
+}`;
+const VARIANT_PAGE = 100;
+const MAX_VARIANT_PAGES = 50;
+
+/** Variants without a SKU are left out: orders for them show "(no SKU)" and need a SKU set in Shopify first. */
+export function normalizeShopifyVariant(v: ShopVariant): NormalizedListing | null {
+  const sku = (v.sku ?? '').trim();
+  if (!sku) return null;
+  const status = (v.product?.status ?? '').toUpperCase();
+  return {
+    channelSku: sku,
+    asin: null,
+    title: v.displayName ?? null,
+    productType: v.product?.productType || null,
+    status: status === 'ACTIVE' ? 'BUYABLE,DISCOVERABLE' : status,
+    pricePaise: v.price != null ? toPaise(v.price) : null,
+    quantity: typeof v.inventoryQuantity === 'number' ? v.inventoryQuantity : null,
+    fulfillmentChannel: 'DEFAULT',
+    suppressed: false,
+    imageUrl: null,
+    channelUpdatedAt: toIso(v.updatedAt),
+    issues: [],
+  };
+}
+
+export async function fetchShopifyListings(env: Env, account: AccountRow): Promise<{ listings: NormalizedListing[]; complete: boolean }> {
+  const settings = parseJson<Record<string, unknown>>(account.settings_json, {});
+  const shop = normalizeShopDomain(settings.shop_domain);
+  if (!shop) throw new ChannelApiError('NOT_CONFIGURED: store domain must be the *.myshopify.com domain', 0, false);
+  const version = await getSetting<string>(env.DB, 'integrations.shopify_api_version');
+  const token = await shopifyToken(account, env, shop);
+  const bySku = new Map<string, NormalizedListing>();
+  let after: string | null = null;
+  for (let page = 0; page < MAX_VARIANT_PAGES; page++) {
+    const res = await fetchRetry(
+      `https://${shop}/admin/api/${version}/graphql.json`,
+      {
+        method: 'POST',
+        headers: { 'x-shopify-access-token': token, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ query: VARIANTS_QUERY, variables: { first: VARIANT_PAGE, after } }),
+      },
+      { label: 'Shopify products', retries: 2 },
+    );
+    if (res.status === 401 || res.status === 403) {
+      dropToken(`shp:${account.id}:`);
+      throw new ChannelApiError(`Shopify refused the products request (${await errText(res)}). The app needs the read_products scope.`, res.status, false);
+    }
+    if (!res.ok) throw new ChannelApiError(`Shopify products failed: ${await errText(res)}`, res.status, res.status >= 500);
+    const body = (await res.json()) as { data?: { productVariants?: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: ShopVariant[] } }; errors?: { message?: string }[] };
+    const conn = body.data?.productVariants;
+    if (!conn) throw new ChannelApiError(`Shopify products query failed: ${(body.errors ?? []).map((e) => e.message).join('; ').slice(0, 300)}`, 0, false);
+    for (const v of conn.nodes) {
+      const l = normalizeShopifyVariant(v);
+      if (l && !bySku.has(l.channelSku)) bySku.set(l.channelSku, l);
+    }
+    if (!conn.pageInfo.hasNextPage || !conn.pageInfo.endCursor) return { listings: [...bySku.values()], complete: true };
+    after = conn.pageInfo.endCursor;
+  }
+  return { listings: [...bySku.values()], complete: false };
 }

@@ -5,8 +5,9 @@ import { audit, nowIso, runBatches } from '../lib/util';
 import { fetchAmazonListings, type NormalizedListing } from '../integrations/amazon-listings';
 import type { AccountRow } from '../integrations/health';
 import { ChannelApiError } from '../integrations/http';
+import { fetchShopifyListings } from '../integrations/shopify';
 
-export const LISTING_SYNC_PLATFORMS = ['amazon'] as const;
+export const LISTING_SYNC_PLATFORMS = ['amazon', 'shopify'] as const;
 
 export interface ListingSyncResult {
   accountId: number;
@@ -97,10 +98,10 @@ export async function syncListings(env: Env, accountId: number, userId: number |
   const account = await env.DB.prepare('SELECT id, platform, tier, display_name, enabled, settings_json FROM channel_accounts WHERE id = ?').bind(accountId).first<AccountRow>();
   if (!account) return { accountId, ok: false, errorKind: 'setup', error: 'Channel account not found' };
   if (!(LISTING_SYNC_PLATFORMS as readonly string[]).includes(account.platform) || account.tier !== 'api') {
-    return { accountId, ok: false, errorKind: 'setup', error: `Listing sync is available for Amazon API accounts first; ${account.platform} comes later.` };
+    return { accountId, ok: false, errorKind: 'setup', error: `Listing sync is available for Amazon and Shopify API accounts; ${account.platform} comes later.` };
   }
   try {
-    const { listings, complete } = await fetchAmazonListings(env, account);
+    const { listings, complete } = account.platform === 'shopify' ? await fetchShopifyListings(env, account) : await fetchAmazonListings(env, account);
     await storeListings(env.DB, accountId, listings, complete);
     const r: ListingSyncResult = {
       accountId,
@@ -114,7 +115,7 @@ export async function syncListings(env: Env, accountId: number, userId: number |
     return r;
   } catch (e) {
     let error = e instanceof ChannelApiError || e instanceof Error ? e.message : String(e);
-    if (e instanceof ChannelApiError && (e.status === 401 || e.status === 403)) error += ' Listings need the "Product Listing" role on the app.';
+    if (account.platform === 'amazon' && e instanceof ChannelApiError && (e.status === 401 || e.status === 403)) error += ' Listings need the "Product Listing" role on the app.';
     await audit(env.DB, userId, 'listings.sync', 'channel_account', accountId, { ok: false, error: error.slice(0, 500) });
     const setup = e instanceof ChannelApiError && e.message.startsWith('NOT_CONFIGURED');
     return { accountId, ok: false, errorKind: setup ? 'setup' : 'channel', error };

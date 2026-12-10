@@ -298,7 +298,7 @@ export function OrdersPage() {
     <div className="space-y-4">
       <PageHeader
         title="Orders"
-        subtitle="All channels in one list. Amazon and Flipkart sync every 10 minutes. Approving changes Order Hub only; nothing is sent to the channels yet."
+        subtitle="All channels in one list. Amazon, Flipkart and Shopify sync every 10 minutes. Approving changes Order Hub only; nothing is sent to the channels yet."
         actions={
           <>
             <Link to="/orders/mapping"><Button variant="secondary">SKU mapping</Button></Link>
