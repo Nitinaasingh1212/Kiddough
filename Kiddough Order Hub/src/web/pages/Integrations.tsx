@@ -88,6 +88,22 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
     }
   }
 
+  async function clear(key: string, label: string) {
+    if (!window.confirm(`Remove the saved "${label}"?`)) return;
+    setBusy('clear');
+    setMsg(null);
+    try {
+      await api(`/api/integrations/accounts/${account.id}/credentials/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      setHealth(null);
+      setMsg({ kind: 'success', text: `"${label}" removed. Press "Test connection".` });
+      onChanged();
+    } catch (e) {
+      setMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <div className="space-y-3">
       {!def.credentials.length && <p className="text-sm text-slate-600">This tier needs no credentials in Order Hub.</p>}
@@ -105,6 +121,12 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
                   <span className="text-emerald-700">
                     {c.source === 'd1' ? 'Saved (encrypted)' : <>Set as Worker secret <code>{secretName(account.id, f.key)}</code></>}
                     {c.setAt ? ` ${fmtDateTime(c.setAt)}` : ''}
+                    {c.source === 'd1' && secretsBackend === 'd1' && user?.role === 'admin' && (
+                      <>
+                        {' · '}
+                        <button type="button" className="text-red-700 underline disabled:opacity-50" disabled={busy !== null} onClick={() => void clear(f.key, f.label)}>Clear</button>
+                      </>
+                    )}
                   </span>
                 ) : (
                   <span className="text-amber-700">not set{secretsBackend === 'manual' && <> (Worker secret <code>{secretName(account.id, f.key)}</code>)</>}</span>
@@ -112,7 +134,7 @@ function CredentialsPanel({ account, secretsBackend, onChanged }: { account: Acc
               </>
             }
           >
-            <Input type={f.type === 'password' ? 'password' : 'text'} autoComplete="off" placeholder={c?.set ? '•••••• (leave blank to keep)' : f.placeholder} value={values[f.key] ?? ''} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
+            <Input type={f.type === 'password' ? 'password' : 'text'} autoComplete={f.type === 'password' ? 'new-password' : 'off'} placeholder={c?.set ? '•••••• (leave blank to keep)' : f.placeholder} value={values[f.key] ?? ''} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
           </Field>
         );
       })}
@@ -281,7 +303,7 @@ function OrderSyncCard({ account: a }: { account: Account }) {
   const { can } = useAuth();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
-  const supported = a.tier === 'api' && (a.platform === 'amazon' || a.platform === 'flipkart');
+  const supported = a.tier === 'api' && (a.platform === 'amazon' || a.platform === 'flipkart' || a.platform === 'shopify');
   const st = a.last_sync_status;
   async function run() {
     setBusy(true);
@@ -407,7 +429,7 @@ export function AccountDetailPage() {
               {tdef.settings.map((f) => (
                 <div key={f.key}><dt className="text-xs text-slate-500">{f.label}</dt><dd>{f.type === 'boolean' ? (a.settings[f.key] ? 'Yes' : 'No') : String(a.settings[f.key] ?? '—')}</dd></div>
               ))}
-              <div><dt className="text-xs text-slate-500">Last sync</dt><dd>{fmtDateTime(a.last_sync_at)} (sync starts in Phase 2)</dd></div>
+              <div><dt className="text-xs text-slate-500">Last sync</dt><dd>{fmtDateTime(a.last_sync_at)}</dd></div>
             </dl>
           )}
           {manage && (

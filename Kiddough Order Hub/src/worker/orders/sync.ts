@@ -9,13 +9,14 @@ import { parseJson, nowIso } from '../lib/util';
 import { getSetting } from '../routes/settings';
 import { fetchAmazonOrders, initialAmazonCursor, type AmazonCursor } from '../integrations/amazon';
 import { fetchFlipkartShipments, normalizeFlipkartShipments } from '../integrations/flipkart';
+import { fetchShopifyOrders, initialShopifyCursor, type ShopifyCursor } from '../integrations/shopify';
 import type { AccountRow } from '../integrations/health';
 import { redact } from '../integrations/http';
 import { getCredentials, redactCredentials } from '../integrations/secrets';
 import { OPEN_STATUSES } from './status';
 import { upsertOrders, type EventSource, type UpsertStats } from './upsert';
 
-export const SYNC_PLATFORMS = ['amazon', 'flipkart'] as const;
+export const SYNC_PLATFORMS = ['amazon', 'flipkart', 'shopify'] as const;
 const LOCK_MINUTES = 5;
 
 interface SyncAccountRow extends AccountRow {
@@ -69,6 +70,15 @@ export async function syncAccount(env: Env, accountId: number, source: EventSour
       cursor = r.next;
       more = r.more;
       calls = r.pages;
+    } else if (a.platform === 'shopify') {
+      const days = await getSetting<number>(env.DB, 'integrations.initial_sync_days');
+      const start = parseJson<ShopifyCursor | null>(a.sync_cursor, null) ?? initialShopifyCursor(days);
+      const r = await fetchShopifyOrders(env, a, start);
+      stats = await upsertOrders(env.DB, a.id, r.orders, source);
+      cursor = r.next;
+      more = r.more;
+      calls = r.pages;
+      if (r.piiMissing) console.warn(JSON.stringify({ sync: a.id, platform: 'shopify', note: 'protected customer data not granted: buyer name/address not fetched' }));
     } else {
       const open = await env.DB.prepare(
         `SELECT s.channel_shipment_id FROM shipments s JOIN orders o ON o.id = s.order_id

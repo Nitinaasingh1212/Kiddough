@@ -4,7 +4,7 @@ import { can, requirePerm } from '../auth';
 import { PLATFORMS, PLATFORM_DEFS, type IntegrationTier, type Platform, secretName, tierDef } from '../../shared/platforms';
 import { type AccountRow, type CredentialOverride, checkHealth, normalizeShopDomain } from '../integrations/health';
 import { ensureChannelIdentity } from '../integrations/identity';
-import { type CredentialSource, loadCredentials, PRIMARY_CONNECTOR, rotateChannelSecrets, storeCredentials, storeSecretsCloudflare } from '../integrations/secrets';
+import { clearCredentials, type CredentialSource, loadCredentials, PRIMARY_CONNECTOR, rotateChannelSecrets, storeCredentials, storeSecretsCloudflare } from '../integrations/secrets';
 import type { HealthStatus } from '../integrations/types';
 import { notifyAdmins } from '../lib/notify';
 import { audit, badRequest, conflict, forbidden, notFound, nowIso, parseJson, readBody } from '../lib/util';
@@ -193,6 +193,23 @@ integrationRoutes.put('/accounts/:id/credentials', async (c) => {
   await c.env.DB.prepare('UPDATE channel_accounts SET credentials_meta_json = ?, health_status = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(meta), 'unknown', nowIso(), id).run();
   await audit(c.env.DB, c.get('user').id, 'integration.credentials_set', 'channel_account', id, { keys: stored });
   return c.json({ ok: true, stored, note });
+});
+
+/** Removes one stored credential (D1 backend), e.g. a wrong Shopify access token that would win over Client ID + secret. */
+integrationRoutes.delete('/accounts/:id/credentials/:key', async (c) => {
+  if (c.get('user').role !== 'admin' || !can(c.get('user'), 'integrations.manage')) throw forbidden('Only an admin can change credentials');
+  const id = Number(c.req.param('id'));
+  const key = c.req.param('key');
+  const a = await c.env.DB.prepare('SELECT platform, tier, credentials_meta_json FROM channel_accounts WHERE id = ?').bind(id).first<{ platform: Platform; tier: IntegrationTier; credentials_meta_json: string }>();
+  if (!a) throw notFound('Channel account not found');
+  if (!tierDef(a.platform, a.tier)!.credentials.some((f) => f.key === key)) throw badRequest(`Unknown credential "${key}"`);
+  if (c.env.SECRETS_BACKEND !== 'd1') throw conflict('Only credentials saved in Order Hub (encrypted) can be cleared here.');
+  const removed = await clearCredentials(c.env, id, PRIMARY_CONNECTOR[a.platform], [key], c.get('user').id);
+  const meta = parseJson<Record<string, string>>(a.credentials_meta_json, {});
+  delete meta[key];
+  await c.env.DB.prepare('UPDATE channel_accounts SET credentials_meta_json = ?, health_status = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(meta), 'unknown', nowIso(), id).run();
+  await audit(c.env.DB, c.get('user').id, 'integration.credentials_cleared', 'channel_account', id, { keys: removed });
+  return c.json({ ok: true, removed });
 });
 
 /** Re-encrypt stored credentials with the current CHANNEL_SECRETS_KEY_VERSION (README → Rotating the key). */

@@ -165,6 +165,7 @@ export async function fetchAmazonOrders(env: Env, account: AccountRow, cursorIn:
   const orders: NormalizedOrder[] = [];
   let pages = 0;
   let more = false;
+  let restarted = false;
   if (!cursor.token) cursor.before = new Date(Date.now() - 3 * 60_000).toISOString(); // spec: ≥ 2 min before now
   while (pages < AMAZON_MAX_PAGES_PER_RUN) {
     const p = new URLSearchParams();
@@ -178,6 +179,14 @@ export async function fetchAmazonOrders(env: Env, account: AccountRow, cursorIn:
     try {
       body = (await spGet(env, account, API, p, 'Amazon searchOrders')) as typeof body;
     } catch (e) {
+      // A stored paginationToken expires (e.g. the server was off for days): restart the same window from page 1.
+      // Orders are upserted by order id, so re-reading pages is safe. Only once per run, so it cannot loop.
+      if (cursor.token && !restarted && e instanceof ChannelApiError && e.status === 400 && /paginationToken/i.test(e.message)) {
+        restarted = true;
+        delete cursor.token;
+        cursor.before = new Date(Date.now() - 3 * 60_000).toISOString();
+        continue;
+      }
       // Throttled after some pages: keep what we have; the stored cursor resumes from the same page next run.
       if (pages > 0 && e instanceof ChannelApiError && e.status === 429) {
         more = true;

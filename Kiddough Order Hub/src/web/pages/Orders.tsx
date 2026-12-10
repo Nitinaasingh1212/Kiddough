@@ -36,7 +36,7 @@ interface Counts { tabs: Record<string, number>; overdue: number; dueSoon: numbe
 
 const PLATFORM_COLOR: Record<string, 'amber' | 'blue' | 'green' | 'purple' | 'red'> = { amazon: 'amber', flipkart: 'blue', shopify: 'green', meesho: 'purple', firstcry: 'red' };
 const PLATFORM_LABEL: Record<string, string> = { amazon: 'Amazon', flipkart: 'Flipkart', shopify: 'Shopify', meesho: 'Meesho', firstcry: 'FirstCry' };
-export const FULFILLMENT_LABEL: Record<string, string> = { AMAZON_FBA: 'FBA', AMAZON_EASY_SHIP: 'Easy Ship', AMAZON_SELF_SHIP: 'Self Ship', FLIPKART_STANDARD: 'Flipkart' };
+export const FULFILLMENT_LABEL: Record<string, string> = { AMAZON_FBA: 'FBA', AMAZON_EASY_SHIP: 'Easy Ship', AMAZON_SELF_SHIP: 'Self Ship', FLIPKART_STANDARD: 'Flipkart', SHOPIFY_SELF_SHIP: 'Website' };
 const STATUS_COLOR: Record<string, 'blue' | 'amber' | 'purple' | 'green' | 'slate' | 'red'> = {
   NEW: 'blue', ON_HOLD: 'amber', APPROVED: 'purple', PICKING: 'purple', PACKED: 'purple', LABEL_READY: 'purple', READY_TO_DISPATCH: 'purple',
   HANDED_OVER: 'green', DISPATCHED: 'green', DELIVERED: 'green', CANCELLED: 'slate', RETURN_REQUESTED: 'amber', RETURNED: 'amber', ERROR: 'red',

@@ -140,6 +140,26 @@ export async function storeCredentials(env: Env, accountId: number, connectorCod
   return Object.keys(fresh);
 }
 
+/** Removes the given keys from a connector's stored credentials (D1). Returns the keys that were present. */
+export async function clearCredentials(env: Env, accountId: number, connectorCode: string, keys: readonly string[], userId: number | null): Promise<string[]> {
+  const existing = await env.DB.prepare(
+    'SELECT id, connector_code, secrets_ciphertext, secrets_iv, secrets_key_version FROM channel_connectors WHERE channel_account_id = ? AND connector_code = ?',
+  )
+    .bind(accountId, connectorCode)
+    .first<SecretRow & { secrets_ciphertext: BlobLike | null }>();
+  if (!existing?.secrets_ciphertext) return [];
+  const values = await decryptRow(env, accountId, existing);
+  const removed = keys.filter((k) => values[k] !== undefined);
+  if (!removed.length) return [];
+  for (const k of removed) delete values[k];
+  const version = currentKeyVersion(env);
+  const sealed = await encryptJson(requireKey(env, version), values, version, aadFor(accountId, connectorCode));
+  await env.DB.prepare('UPDATE channel_connectors SET secrets_ciphertext = ?, secrets_iv = ?, secrets_key_version = ?, updated_by = ?, updated_at = ? WHERE id = ?')
+    .bind(blob(sealed.ciphertext), blob(sealed.iv), sealed.version, userId, nowIso(), existing.id)
+    .run();
+  return removed;
+}
+
 /**
  * Re-encrypts every stored credential row with the current key version (CHANNEL_SECRETS_KEY_VERSION).
  * Older rows are read with CHANNEL_SECRETS_KEY_V<n>. Safe to re-run.

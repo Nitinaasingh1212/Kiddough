@@ -153,6 +153,7 @@ describe('sync eligibility', () => {
     expect(syncSkipReason({ enabled: 1, tier: 'api', platform: 'flipkart' })).toBeNull();
     expect(syncSkipReason({ enabled: 0, tier: 'api', platform: 'amazon' })).toMatch(/disabled/);
     expect(syncSkipReason({ enabled: 1, tier: 'import', platform: 'meesho' })).toMatch(/Import/);
-    expect(syncSkipReason({ enabled: 1, tier: 'api', platform: 'shopify' })).toMatch(/not built/);
+    expect(syncSkipReason({ enabled: 1, tier: 'api', platform: 'shopify' })).toBeNull();
+    expect(syncSkipReason({ enabled: 1, tier: 'api', platform: 'firstcry' })).toMatch(/not built/);
   });
 });
