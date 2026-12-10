@@ -83,6 +83,11 @@ Layout on the hosting, outside the website folders: `~/mailsync/` holds `mail-pi
 mail login, `SHEET_URL` / `SHEET_TOKEN` and `ORDERS_SHEET_URL` / `ORDERS_SHEET_TOKEN`. Python libraries:
 `python3 -m pip install --user pdfplumber openpyxl`. Run only one copy: close the Windows window for good.
 
+Code updates: `~/mailsync` is a sparse git copy of this repo (`mail-pipeline/` and `public/js/`), read with a
+read-only GitHub deploy key (`core.sshCommand` points at `~/.ssh/github_deploy_kiddough`). `cron-tick.sh` pulls about
+once an hour, between rounds; a failed pull is noted in `out/cron-errors.log`. Never edit code on the hosting: a pull
+stops while a tracked file differs. `mail.db`, `attachments/`, `out/` and `.env` are git-ignored, so pulls leave them.
+
 ## Replies from the website: `outbox.py`
 
 On the Mails screen, **Reply** opens a box with the sender's address and "Re: subject" filled in. **Save as Gmail draft** puts it in the sheet's "Desk replies" tab; within a minute `outbox.py` (run by `watch.py`) saves it as a draft in the ops mailbox, in the same Gmail thread as the original mail, and the website shows "Draft saved in Gmail". She opens Gmail → Drafts, checks it and presses Send. **Nothing is ever sent by the pipeline.** The only thing it may add to the mailbox is a draft (`inbox.DraftIMAP` refuses everything else).
