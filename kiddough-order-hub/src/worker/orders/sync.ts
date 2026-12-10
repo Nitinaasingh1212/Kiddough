@@ -14,6 +14,7 @@ import type { AccountRow } from '../integrations/health';
 import { redact } from '../integrations/http';
 import { getCredentials, redactCredentials } from '../integrations/secrets';
 import { OPEN_STATUSES } from './status';
+import { reconcileOrderStock } from '../inventory/ledger';
 import { upsertOrders, type EventSource, type UpsertStats } from './upsert';
 
 export const SYNC_PLATFORMS = ['amazon', 'flipkart', 'shopify'] as const;
@@ -107,6 +108,13 @@ export async function syncAccount(env: Env, accountId: number, source: EventSour
       calls = r.calls;
     }
     await env.DB.prepare("UPDATE channel_accounts SET sync_cursor = ?, last_sync_status = 'ok', updated_at = ? WHERE id = ?").bind(JSON.stringify(cursor), nowIso(), a.id).run();
+    // Stock: reserve / consume / release for the orders this run touched (runs under this account's sync lease).
+    try {
+      const touched = await env.DB.prepare('SELECT id FROM orders WHERE channel_account_id = ? AND updated_at >= ?').bind(a.id, now).all<{ id: number }>();
+      if (touched.results.length) await reconcileOrderStock(env.DB, { orderIds: touched.results.map((x) => x.id) });
+    } catch (e) {
+      console.error(JSON.stringify({ sync: a.id, stock: (e as Error).message }));
+    }
     console.log(JSON.stringify({ sync: a.id, platform: a.platform, ...stats, more, calls }));
     return { ...base, ok: true, stats, more, calls };
   } catch (e) {

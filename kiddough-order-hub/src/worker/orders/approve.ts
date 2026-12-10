@@ -72,6 +72,23 @@ export async function precheckOrders(db: D1Database, orderIds: number[], now = D
     itemsBy.get(i.order_id)!.push(i);
   }
   const risk = new Map((risks.results as { type: string; value: string; reason: string | null }[]).map((r) => [`${r.type}:${r.value}`, r.reason]));
+
+  // Stock (only once stock tracking has started): what each order holds, against what is on the shelf.
+  const stockOn = s['approval.check_stock'] !== false && !!s['inventory.start_at'];
+  const holdsBy = new Map<number, { sku: string; qty: number }[]>();
+  const level = new Map<string, { on_hand: number; reserved: number }>();
+  if (stockOn) {
+    const h = await db.prepare(`SELECT order_id, master_sku, SUM(qty) AS qty FROM order_stock WHERE hold = 'reserved' AND order_id IN (${ph(ids.length)}) GROUP BY order_id, master_sku`).bind(...ids).all<{ order_id: number; master_sku: string; qty: number }>();
+    for (const x of h.results) {
+      if (!holdsBy.has(x.order_id)) holdsBy.set(x.order_id, []);
+      holdsBy.get(x.order_id)!.push({ sku: x.master_sku, qty: Number(x.qty) });
+    }
+    const skus = [...new Set(h.results.map((x) => x.master_sku))];
+    if (skus.length) {
+      const l = await db.prepare(`SELECT master_sku, SUM(on_hand) AS on_hand, SUM(reserved) AS reserved FROM stock_levels WHERE master_sku IN (${ph(skus.length)}) GROUP BY master_sku`).bind(...skus).all<{ master_sku: string; on_hand: number; reserved: number }>();
+      for (const x of l.results) level.set(x.master_sku, { on_hand: Number(x.on_hand), reserved: Number(x.reserved) });
+    }
+  }
   const codMax = Number(s['approval.cod_max_paise'] ?? 0);
   const out: CheckResult[] = [];
 
@@ -97,6 +114,13 @@ export async function precheckOrders(db: D1Database, orderIds: number[], now = D
         const pin = o.ship_pincode && risk.has(`pincode:${o.ship_pincode}`);
         if (pin) reasons.push(`COD to blocked pincode ${o.ship_pincode}${risk.get(`pincode:${o.ship_pincode}`) ? ` (${risk.get(`pincode:${o.ship_pincode}`)})` : ''}`);
         if (o.buyer_phone && risk.has(`phone:${o.buyer_phone}`)) reasons.push('COD from a phone number on the risk list');
+      }
+      if (stockOn) {
+        for (const h of holdsBy.get(o.id) ?? []) {
+          const l = level.get(h.sku) ?? { on_hand: 0, reserved: 0 };
+          if (l.on_hand < h.qty) reasons.push(`Out of stock: ${h.sku} (need ${h.qty}, on shelf ${l.on_hand})`);
+          else if (l.on_hand < l.reserved) warnings.push(`Stock short for all open orders: ${h.sku} (on shelf ${l.on_hand}, open orders need ${l.reserved})`);
+        }
       }
       if (o.dispatch_by && Date.parse(o.dispatch_by) < now) warnings.push('Past dispatch-by: ship today');
       if (reasons.length) outcome = 'hold';

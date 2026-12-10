@@ -30,6 +30,7 @@ export const SETTINGS: SettingDef[] = [
   { key: 'ops.cutoff_warn_minutes', label: 'Banner: pickup cut-off warning (minutes)', group: 'Operations', type: 'number', default: 60 },
 
   // Approval checks (SPEC 6.5): a failing order goes On hold with the reason instead of being approved
+  { key: 'approval.check_stock', label: 'Hold orders when the warehouse has too little stock (once stock tracking has started)', group: 'Approval', type: 'boolean', default: true },
   { key: 'approval.check_sku_mapped', label: 'Hold orders with a SKU that is not mapped', group: 'Approval', type: 'boolean', default: true },
   { key: 'approval.cod_max_paise', label: 'Hold COD orders above (₹, 0 = no limit)', group: 'Approval', type: 'money', default: 0 },
   { key: 'approval.check_risk_lists', label: 'Hold COD orders to blocked pincodes / phone numbers', group: 'Approval', type: 'boolean', default: true },
@@ -56,6 +57,9 @@ export const SETTINGS: SettingDef[] = [
   { key: 'integrations.shopify_api_version', label: 'Shopify Admin API version', group: 'Integrations', type: 'text', default: '2026-10', help: 'Use the latest stable version from shopify.dev.' },
 
   { key: 'integrations.initial_sync_days', label: 'First order sync: look back (days)', group: 'Integrations', type: 'number', default: 7, help: 'How far back the first sync of a new Amazon account reads orders. Later syncs continue from where the last one stopped.' },
+
+  // Inventory
+  { key: 'inventory.start_at', label: 'Stock tracking started at (UTC)', group: 'Inventory', type: 'text', default: '', help: 'Set by Inventory → "Start stock tracking". Orders placed after this (and orders open at that moment) reserve and use stock. Clear it to stop counting.' },
 
   // Notifications
   { key: 'notify.admin_emails', label: 'Admin alert emails (one per line)', group: 'Notifications', type: 'list', default: [] },

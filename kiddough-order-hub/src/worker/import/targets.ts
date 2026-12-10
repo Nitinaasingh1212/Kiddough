@@ -15,7 +15,7 @@ import {
   parseText,
 } from './values';
 
-export type TargetId = 'master_skus' | 'kit_components' | 'channel_listings';
+export type TargetId = 'master_skus' | 'kit_components' | 'channel_listings' | 'opening_stock';
 
 export interface ImportField {
   key: string;
@@ -336,6 +336,50 @@ export function validateListings(rows: RawRow[], mapping: Mapping, ctx: ImportCo
   return finish(rows.length, records, errors);
 }
 
+// ─────────────── opening stock / stock count ───────────────
+
+export interface StockCountRecord {
+  sku: string;
+  qty: number;
+  location?: string;
+}
+
+const STOCK_FIELDS: ImportField[] = [
+  { key: 'sku', label: 'Master SKU', required: true, aliases: ['sku', 'mastersku', 'skucode', 'itemcode', 'productcode'] },
+  { key: 'qty', label: 'Counted quantity', required: true, help: 'The quantity on the shelf now. Stock is set to this number (not added).', aliases: ['qty', 'quantity', 'stock', 'onhand', 'count', 'counted', 'inventory', 'available', 'closingstock'] },
+  { key: 'location', label: 'Location (name or code)', help: 'Empty = the main warehouse', aliases: ['location', 'warehouse', 'facility'] },
+];
+
+export function validateStockCount(rows: RawRow[], mapping: Mapping, ctx: ImportContext): ValidationResult<StockCountRecord> {
+  const errors: RowError[] = [];
+  const records: StockCountRecord[] = [];
+  const seen = new Map<string, number>();
+  const get = (r: RawRow, k: string) => (mapping[k] ? r[mapping[k]] : undefined);
+  rows.forEach((r, i) => {
+    const row = i + 2;
+    if (Object.values(r).every(isEmpty)) return;
+    const errs: RowError[] = [];
+    const sku = parseMasterSku(get(r, 'sku'));
+    if (!sku.value) errs.push({ row, field: 'sku', message: sku.error ?? 'Master SKU is required' });
+    else if (!ctx.existingSkus.has(sku.value)) errs.push({ row, field: 'sku', message: `unknown master SKU "${sku.value}"` });
+    const qty = parseInteger(get(r, 'qty'), { min: 0 });
+    if (qty.error || qty.value === undefined) errs.push({ row, field: 'qty', message: qty.error ?? 'Counted quantity is required' });
+    const loc = parseText(get(r, 'location'), 100);
+    if (loc.error) errs.push({ row, field: 'location', message: loc.error });
+    if (sku.value) {
+      const k = `${sku.value}|${(loc.value ?? '').toLowerCase()}`;
+      if (seen.has(k)) errs.push({ row, field: 'sku', message: `duplicate SKU in file (also on row ${seen.get(k)})` });
+      seen.set(k, row);
+    }
+    if (errs.length) return void errors.push(...errs);
+    records.push({ sku: sku.value!, qty: qty.value!, location: loc.value || undefined });
+  });
+  const res = finish(rows.length, records, errors);
+  res.stats.update = records.length;
+  res.stats.create = 0;
+  return res;
+}
+
 // ─────────────── registry ───────────────
 
 export interface TargetDef {
@@ -364,6 +408,12 @@ export const TARGETS: Record<TargetId, TargetDef> = {
     description: 'One row per channel listing: channel account, channel SKU, master SKU (+ optional units per listing, buffer, max qty).',
     fields: () => LISTING_FIELDS,
   },
+  opening_stock: {
+    id: 'opening_stock',
+    label: 'Stock count (opening stock)',
+    description: 'One row per master SKU: the quantity counted on the shelf. Each SKU is set to that number (the difference is booked as a stock adjustment). Kits/packs are skipped: count their components.',
+    fields: () => STOCK_FIELDS,
+  },
 };
 
 export function validate(target: TargetId, rows: RawRow[], mapping: Mapping, ctx: ImportContext): ValidationResult<unknown> {
@@ -374,6 +424,8 @@ export function validate(target: TargetId, rows: RawRow[], mapping: Mapping, ctx
       return validateKits(rows, mapping, ctx);
     case 'channel_listings':
       return validateListings(rows, mapping, ctx);
+    case 'opening_stock':
+      return validateStockCount(rows, mapping, ctx);
   }
 }
 

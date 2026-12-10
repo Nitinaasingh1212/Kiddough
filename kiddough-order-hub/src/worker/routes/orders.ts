@@ -7,6 +7,7 @@ import { audit, auditStmt, badRequest, forbidden, intParam, istDayStart, notFoun
 import { OPEN_STATUSES } from '../orders/status';
 import { syncAccount, syncAllAccounts, syncSkipReason } from '../orders/sync';
 import { applyMappingToOrders } from '../orders/upsert';
+import { reconcileOrderStock } from '../inventory/ledger';
 import { approveOrders, changeOrderState, MAX_APPROVE, precheckOrders } from '../orders/approve';
 import { amazonOrderView } from '../orders/view';
 import { getAmazonOrder } from '../integrations/amazon';
@@ -215,6 +216,11 @@ orderRoutes.post('/map-sku', requirePerm('catalog.edit'), async (c) => {
       auditStmt(c.env.DB, user.id, 'listing.map', 'channel_listing', `${accountId}:${channelSku}`, { masterSku: s.sku, units, from: 'orders' }),
     ]);
     results.push({ channelSku, ok: true, ordersUpdated: await applyMappingToOrders(c.env.DB, accountId, channelSku, s.sku) });
+    // Newly mapped open orders reserve their stock now (no-op until stock tracking has started).
+    const affected = await c.env.DB.prepare('SELECT DISTINCT i.order_id AS id FROM order_items i JOIN orders o ON o.id = i.order_id WHERE o.channel_account_id = ? AND i.channel_sku = ?')
+      .bind(accountId, channelSku)
+      .all<{ id: number }>();
+    if (affected.results.length) await reconcileOrderStock(c.env.DB, { orderIds: affected.results.map((x) => x.id), userId: user.id });
   }
   return c.json({ results, ok: results.every((r) => r.ok) });
 });

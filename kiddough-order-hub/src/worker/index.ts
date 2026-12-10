@@ -10,6 +10,8 @@ import { integrationRoutes, runAllHealthChecks } from './routes/integrations';
 import { issueRoutes } from './routes/issues';
 import { listingRoutes } from './routes/listings';
 import { syncAllListings } from './listings/sync';
+import { rebuildAllLevels, reconcileOrderStock } from './inventory/ledger';
+import { inventoryRoutes } from './routes/inventory';
 import { returnRoutes } from './routes/returns';
 import { reportRoutes } from './routes/reports';
 import { dashboardBoard } from './dashboard';
@@ -54,6 +56,7 @@ api.route('/issues', issueRoutes);
 api.route('/listings', listingRoutes);
 api.route('/returns', returnRoutes);
 api.route('/reports', reportRoutes);
+api.route('/inventory', inventoryRoutes);
 
 api.get('/dashboard', requirePerm('dashboard.view'), async (c) => {
   const [skus, accounts, runs, orders] = await c.env.DB.batch([
@@ -89,6 +92,15 @@ export default {
           (r) => console.log(JSON.stringify({ cron: event.cron, returns: r.map((x) => ({ id: x.accountId, ok: x.ok, created: x.created, error: x.error?.slice(0, 200) })) })),
           (e) => console.error(JSON.stringify({ cron: event.cron, error: String(e) })),
         ),
+      );
+      // Daily safety net for stock: re-check every counted order (mapping or kit changes) and rebuild the cached levels.
+      ctx.waitUntil(
+        reconcileOrderStock(env.DB)
+          .then((s) => rebuildAllLevels(env.DB).then(() => s))
+          .then(
+            (s) => console.log(JSON.stringify({ cron: event.cron, stock: s })),
+            (e) => console.error(JSON.stringify({ cron: event.cron, stockError: String(e) })),
+          ),
       );
       ctx.waitUntil(
         syncAllListings(env).then(

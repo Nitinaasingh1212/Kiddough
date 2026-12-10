@@ -8,6 +8,7 @@ import { HomePage } from './pages/Home';
 import { ImportPage } from './pages/Import';
 import { IssueDetailPage, IssuesPage } from './pages/Issues';
 import { ListingsPage } from './pages/Listings';
+import { InventoryPage } from './pages/Inventory';
 import { ReturnsPage } from './pages/Returns';
 import { ReportsPage } from './pages/Reports';
 import { AccountDetailPage, IntegrationsPage } from './pages/Integrations';
@@ -39,6 +40,7 @@ export function App() {
         <Route path="issues" element={<Guard perm="issues.view"><IssuesPage /></Guard>} />
         <Route path="issues/:id" element={<Guard perm="issues.view"><IssueDetailPage /></Guard>} />
         <Route path="listings" element={<Guard perm="catalog.view"><ListingsPage /></Guard>} />
+        <Route path="inventory" element={<Guard perm="inventory.view"><InventoryPage /></Guard>} />
         <Route path="catalog" element={<Guard perm="catalog.view"><CatalogPage /></Guard>} />
         <Route path="catalog/sku" element={<Guard perm="catalog.view"><SkuDetailPage /></Guard>} />
         <Route path="import" element={<Guard perm="import.run"><ImportPage /></Guard>} />

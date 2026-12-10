@@ -17,6 +17,7 @@ const NAV: { to: string; label: string; perm: string }[] = [
   { to: '/returns', label: 'Returns', perm: 'orders.view' },
   { to: '/reports', label: 'Reports', perm: 'reports.view' },
   { to: '/issues', label: 'Issues', perm: 'issues.view' },
+  { to: '/inventory', label: 'Inventory', perm: 'inventory.view' },
   { to: '/catalog', label: 'Catalog', perm: 'catalog.view' },
   { to: '/listings', label: 'Listings', perm: 'catalog.view' },
   { to: '/import', label: 'Import', perm: 'import.run' },

@@ -2,7 +2,8 @@
 
 import { nowIso, runBatches } from '../lib/util';
 import { applyAllMappingsToOrders } from '../orders/upsert';
-import type { ImportContext, KitRecord, ListingRecord, MasterSkuRecord, TargetId } from './targets';
+import type { ImportContext, KitRecord, ListingRecord, MasterSkuRecord, StockCountRecord, TargetId } from './targets';
+import { applyMoves, defaultLocationId, type Move } from '../inventory/ledger';
 
 export async function loadImportContext(db: D1Database): Promise<ImportContext> {
   const [skus, accounts] = await db.batch([
@@ -32,7 +33,40 @@ export async function applyImport(db: D1Database, target: TargetId, records: unk
       return applyKits(db, records as KitRecord[]);
     case 'channel_listings':
       return applyListings(db, records as ListingRecord[]);
+    case 'opening_stock':
+      return applyStockCount(db, records as StockCountRecord[]);
   }
+}
+
+/** Set each SKU's on-hand stock to the counted quantity: the difference becomes one adjustment movement. */
+async function applyStockCount(db: D1Database, records: StockCountRecord[]): Promise<ApplyResult> {
+  const [locs, kits] = await db.batch([
+    db.prepare('SELECT id, name, code FROM locations WHERE enabled = 1'),
+    db.prepare('SELECT DISTINCT kit_sku FROM kit_components'),
+  ]);
+  const locations = locs.results as { id: number; name: string; code: string | null }[];
+  const kitSet = new Set((kits.results as { kit_sku: string }[]).map((k) => k.kit_sku));
+  const fallback = await defaultLocationId(db);
+  const byName = (s: string) => locations.find((l) => l.name.toLowerCase() === s.toLowerCase() || (l.code ?? '').toLowerCase() === s.toLowerCase())?.id;
+  const moves: Move[] = [];
+  let updated = 0;
+  const countable = records.filter((r) => !kitSet.has(r.sku));
+  for (let i = 0; i < countable.length; i += 80) {
+    const chunk = countable.slice(i, i + 80);
+    const cur = await db
+      .prepare(`SELECT master_sku, location_id, COALESCE(SUM(qty_delta), 0) AS n FROM stock_movements WHERE master_sku IN (${chunk.map(() => '?').join(',')}) GROUP BY master_sku, location_id`)
+      .bind(...chunk.map((r) => r.sku))
+      .all<{ master_sku: string; location_id: number; n: number }>();
+    const have = new Map(cur.results.map((x) => [`${x.location_id}|${x.master_sku}`, Number(x.n)]));
+    for (const r of chunk) {
+      const loc = (r.location && byName(r.location)) || fallback;
+      const delta = r.qty - (have.get(`${loc}|${r.sku}`) ?? 0);
+      moves.push({ sku: r.sku, locationId: loc, delta, reason: 'adjustment', refType: 'import', refId: 'stock count' });
+      updated++;
+    }
+  }
+  await applyMoves(db, moves);
+  return { created: 0, updated, listings: 0, kits: 0 };
 }
 
 async function applyMasterSkus(db: D1Database, records: MasterSkuRecord[]): Promise<ApplyResult> {
