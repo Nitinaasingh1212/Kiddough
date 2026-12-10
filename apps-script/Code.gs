@@ -1,5 +1,7 @@
 /**
- * @OnlyCurrentDoc
+ * (No @OnlyCurrentDoc: order documents are filed into the order folders in Google Drive, under each supplier's folder in
+ *  "Direct imports". Deploy as an account with edit access there. Nothing in Drive is ever deleted, renamed, moved or
+ *  overwritten: files are only added, and a file already in the folder (same name and size) is not added again.)
  *
  * KidDough reorder desk: the link between this Google Sheet and the website.
  *
@@ -18,6 +20,9 @@
  *     Desk replies           replies typed on the website; the mail pipeline saves each one as a Gmail draft
  *     Supplier catalogue     one row per line of a supplier's PI (carton size, CBM, price); the desk can edit it
  *     PO builds              PO and suggested PI quantities saved from the Build order screen
+ *     Desk products          products added on the website (Products and rules), with pack size and price
+ *     Desk settings          settings every desk user shares, e.g. each supplier's order folder in Google Drive
+ *     Order files            every file the website or the mail computer put into an order's Drive folder
  *
  *   "Check mail now" on the Mails screen: kept in the script properties (not a tab). The mail computer
  *   (mail-pipeline/watch.py) asks for ?only=mailsync every minute and runs the mail fetch and sync when asked.
@@ -30,7 +35,7 @@
  *   3. Deploy → New deployment → type "Web app". Execute as: Me. Who has access: Anyone.
  *      Copy the web app URL (it ends in /exec) into the Worker as SHEET_URL.
  * After editing this file later: Deploy → Manage deployments → edit (pencil) → Version: New version → Deploy.
- * The URL stays the same.
+ * The URL stays the same. If Google asks to authorize again (for example for Google Drive), allow it.
  */
 
 // Only used if there is no TOKEN script property (step 2 above).
@@ -50,8 +55,13 @@ const TABS = {
   mails: 'Desk mails',                       // written by the mail pipeline (mail-pipeline/sync.py), read by the Mails screen
   replies: 'Desk replies',                   // replies typed on the website; the mail pipeline saves each as a Gmail draft
   catalogue: 'Supplier catalogue',           // one row per line of a supplier's PI: carton size, CBM, price (tools/import_catalogue.py)
-  builds: 'PO builds'                        // PO / suggested PI quantities saved from the Build order screen
+  builds: 'PO builds',                       // PO / suggested PI quantities saved from the Build order screen
+  deskProducts: 'Desk products',             // products added on the website
+  deskSettings: 'Desk settings',             // shared settings: supplier folders in Google Drive
+  orderFiles: 'Order files',                // files put into order folders in Google Drive
+  deskLines: 'Desk order lines'              // quantities of an order that has no free order column (J:M) yet; rows only added
 };
+const LINE_HEAD = ['Order id', 'Supplier', 'Item', 'Qty', 'Added on', 'Added by', 'Note'];
 
 // Columns of "Final Manage Inventory" (1 = A). The four order columns are J, K, L, M.
 // H, I and N hold her formulas: this script never writes to them.
@@ -61,7 +71,9 @@ const TRACK_STATUS = 4;   // column D of "order tracking"
 const DESK_HEAD = ['Order id', 'Supplier', 'Order no', 'Ref', 'Order column', 'Stage', 'Expected in Lucknow',
   'Next step', 'Documents', 'Notes', 'Updated on', 'Updated by',
   // added 3 Dec 2026 (after the first twelve, so older rows keep their places)
-  'Earlier PI numbers', 'Order completion', 'Balance due by'];
+  'Earlier PI numbers', 'Order completion', 'Balance due by',
+  // added 9 Dec 2026: the order's folder in Google Drive, the PI's date and total, and the advance actually paid
+  'Drive folder', 'PI date', 'PI total USD', 'Advance paid USD', 'Advance paid on'];
 const DESK_BASE = 12;   // the first twelve columns, as the archive tab has them
 const ARCHIVE_HEAD = DESK_HEAD.slice(0, DESK_BASE).concat(['Archived on', 'Archived by', 'Why', 'Received']).concat(DESK_HEAD.slice(DESK_BASE));
 const LOG_HEAD = ['When', 'Who', 'Change', 'Tab', 'Row', 'Column', 'Old', 'New'];
@@ -74,6 +86,10 @@ const REPLY_HEAD = ['Reply id', 'Mail id', 'To', 'Cc', 'Subject', 'Body', 'Reque
 const CAT_HEAD = ['Supplier', 'PI row', 'No', 'Item', 'Description', 'ASIN', 'Product id', 'Qty per carton', 'Pieces per our unit',
   'Carton size', 'CBM per carton', 'N.W', 'G.W', 'Unit price USD', 'Note'];
 const BUILD_HEAD = ['Build id', 'Supplier', 'Saved on', 'Saved by', 'PO no', 'PI no', 'Lines', 'Totals', 'Status'];
+const SETTING_HEAD = ['Key', 'Value', 'Note', 'Updated on', 'Updated by'];
+const FILE_HEAD = ['File id', 'Order id', 'Folder id', 'File name', 'Size', 'From', 'Mail id', 'Drive link', 'Saved on', 'Saved by'];
+const PRODUCT_HEAD = ['Product id', 'Supplier id', 'Supplier', 'Item (column C)', 'ASIN', 'Pack / carton qty', 'Round to', 'Price USD',
+  'Minimum', 'Added on', 'Added by'];
 
 // =====================================================================================
 // Reading
@@ -90,6 +106,8 @@ function doGet(e) {
       return reply({ ok: true, mailSync: mailSyncState_() });
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    // ?only=drive&what=folders|files|folder&id=…: what is in a supplier's or an order's folder (read only)
+    if (e.parameter.only === 'drive') return reply(driveRead(ss, e.parameter.what, e.parameter.id));
 
     const planning = firstColumns(tab(ss, TABS.planning), 13);
     const sales = firstColumns(tab(ss, TABS.sales), 9);
@@ -100,9 +118,11 @@ function doGet(e) {
     const idx = wanted.map(function (h) { return head.indexOf(h); });
     const lost = wanted.filter(function (h, i) { return idx[i] < 0; });
     if (lost.length) throw new Error('The "' + TABS.amazon + '" tab has no column called: ' + lost.join(', ') + '.');
+    // optional, for the sale history on the website: 7 and 60 days (columns 5 and 6 of each row, blank if missing)
+    const extra = ['units-shipped-t7', 'units-shipped-t60'].map(function (h) { return head.indexOf(h); });
     const amazon = amazonValues.slice(1)
       .filter(function (r) { return r[idx[1]]; })
-      .map(function (r) { return idx.map(function (i) { return r[i]; }); });
+      .map(function (r) { return idx.concat(extra).map(function (i) { return i < 0 ? '' : r[i]; }); });
 
     const os = tab(ss, TABS.openSale);
     const last = os.getLastRow();
@@ -115,6 +135,7 @@ function doGet(e) {
     }
 
     const tz = ss.getSpreadsheetTimeZone();
+    const openSaleMonths = openSaleByMonth(os, tz);
     return reply({
       ok: true,
       title: ss.getName(),
@@ -124,6 +145,7 @@ function doGet(e) {
       sales: sales,
       amazon: amazon,
       openSale: openSale,
+      openSaleMonths: openSaleMonths,
       deskOrders: readDeskOrders(ss, tz),
       archived: readArchivedIds(ss),
       mails: readMails(ss),
@@ -132,12 +154,46 @@ function doGet(e) {
       replies: readTable(ss, TABS.replies, REPLY_HEAD, ['id', 'mailId', 'to', 'cc', 'subject', 'body', 'by', 'on', 'status', 'note', 'doneOn']),
       catalogue: readTable(ss, TABS.catalogue, CAT_HEAD, ['supplier', 'row', 'no', 'item', 'desc', 'asin', 'productId', 'perCarton',
         'piecesPerUnit', 'cartonSize', 'cbm', 'nw', 'gw', 'price', 'note']),
+      deskSettings: readSettings(ss),
+      deskLines: readTable(ss, TABS.deskLines, LINE_HEAD, ['orderId', 'supplier', 'item', 'qty', 'addedOn', 'addedBy', 'note']),
+      orderFiles: readTable(ss, TABS.orderFiles, FILE_HEAD, ['id', 'orderId', 'folderId', 'name', 'size', 'from', 'mailId', 'url', 'savedOn', 'savedBy']),
+      deskProducts: readTable(ss, TABS.deskProducts, PRODUCT_HEAD, ['id', 'supplierId', 'supplier', 'name', 'asin', 'cartonQty', 'roundTo', 'priceUsd',
+        'minQty', 'addedOn', 'addedBy']),
       builds: readTable(ss, TABS.builds, BUILD_HEAD, ['id', 'supplier', 'savedOn', 'savedBy', 'poNo', 'piNo', 'lines', 'totals', 'status'])
         .map(function (b) { b.lines = parseJson(b.lines, []); b.totals = parseJson(b.totals, {}); return b; })
     });
   } catch (err) {
     return reply({ ok: false, error: String(err && err.message || err) });
   }
+}
+
+// "Daily Open Sale": one column per day, a date in row 1 (the monthly total columns between them have text there).
+// Adds the days up by calendar month, for each code in column B: { months: ['2026-08', …], days: [31, …], rows: [[code, [qty, …]], …] }.
+// days = how many day columns that month has so far, so a month still running can be shown as part of a month.
+function openSaleByMonth(sh, tz) {
+  const lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+  if (lastRow < 2 || lastCol < 3) return null;
+  const head = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const months = [], days = [], colMonth = [];
+  head.forEach(function (h, c) {
+    if (!(h instanceof Date) || c < 2) { colMonth.push(-1); return; }
+    const key = Utilities.formatDate(h, tz, 'yyyy-MM');
+    let m = months.indexOf(key);
+    if (m < 0) { months.push(key); days.push(0); m = months.length - 1; }
+    days[m]++;
+    colMonth.push(m);
+  });
+  if (!months.length) return null;
+  const vals = sh.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  const rows = [];
+  vals.forEach(function (r) {
+    const code = String(r[1] || '').trim();
+    if (!code) return;
+    const sums = months.map(function () { return 0; });
+    r.forEach(function (v, c) { const m = colMonth[c]; if (m >= 0 && typeof v === 'number' && isFinite(v)) sums[m] += v; });
+    rows.push([code, sums.map(function (x) { return Math.round(x * 10) / 10; })]);
+  });
+  return { months: months, days: days, rows: rows };
 }
 
 function readDeskOrders(ss, tz) {
@@ -152,7 +208,9 @@ function readDeskOrders(ss, tz) {
         docs: parseJson(r[8], null), log: parseJson(r[9], null),
         updatedOn: dateText(r[10], tz, true), updatedBy: String(r[11]),
         earlierRefs: String(r[12] || '').split(',').map(function (s) { return s.trim(); }).filter(String),
-        completion: dateText(r[13], tz), balanceDue: dateText(r[14], tz)
+        completion: dateText(r[13], tz), balanceDue: dateText(r[14], tz),
+        folder: String(r[15] || '').trim(), piDate: dateText(r[16], tz), piTotal: num(r[17]),
+        advanceUsd: num(r[18]), advanceOn: dateText(r[19], tz)
       };
     });
 }
@@ -225,6 +283,10 @@ function doPost(e) {
     else if (body.action === 'replyStatus') out = replyStatus(ctx, body);
     else if (body.action === 'setCatalogue') out = setCatalogue(ctx, body);
     else if (body.action === 'saveBuild') out = saveBuild(ctx, body);
+    else if (body.action === 'saveToFolder') out = saveToFolder(ctx, body);
+    else if (body.action === 'setSetting') out = setSetting(ctx, body);
+    else if (body.action === 'moveToColumn') out = moveToColumn(ctx, body);
+    else if (body.action === 'addProduct') out = addProduct(ctx, body);
     else if (body.action === 'requestMailSync') out = requestMailSync(ctx, body);
     else if (body.action === 'mailSyncStatus') out = mailSyncStatus(ctx, body);
     else throw new Error('Unknown change "' + body.action + '".');
@@ -359,6 +421,166 @@ function setCatalogue(ctx, b) {
   return { added: added, replaced: replaced };
 }
 
+// ---------- Google Drive: order folders under each supplier's folder in "Direct imports" ----------
+// Only ever adds. Never deletes, renames, moves or overwrites a file or folder.
+
+// Desk settings as { key: value }
+function readSettings(ss) {
+  const out = {};
+  readTable(ss, TABS.deskSettings, SETTING_HEAD, ['key', 'value']).forEach(function (r) { out[String(r.key)] = String(r.value); });
+  return out;
+}
+
+// One shared setting, e.g. folder:jenny = the Drive folder id of Jenny's order folders. A changed value replaces the old
+// one in this tab (the Desk log keeps the old value).
+function setSetting(ctx, b) {
+  need(b, ['key']);
+  const key = String(b.key), value = String(b.value == null ? '' : b.value).trim();
+  if (!/^[a-z]+:[a-z0-9_-]+$/i.test(key)) throw new Error('Not a setting name: ' + key);
+  let note = '';
+  if (/^folder:/.test(key) && value) {
+    const f = DriveApp.getFolderById(value);          // throws if this account can't open it
+    note = f.getName();
+  }
+  const sh = ensureTab(ctx.ss, TABS.deskSettings, SETTING_HEAD, [1, 2]);
+  const row = findRow(sh, 1, key);
+  const old = row ? String(sh.getRange(row, 2).getValue()) : '';
+  const vals = [[key, value, note, stamp(ctx), ctx.who]];
+  if (row) sh.getRange(row, 1, 1, SETTING_HEAD.length).setValues(vals);
+  else sh.appendRow(vals[0]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.deskSettings, key, '', old, value]);
+  return { key: key, value: value, name: note };
+}
+
+// The supplier folders the desk set (folder:<supplier id> in Desk settings)
+function supplierFolderIds_(ss) {
+  const s = readSettings(ss), ids = {};
+  Object.keys(s).forEach(function (k) { if (/^folder:/.test(k) && s[k]) ids[s[k]] = k.slice(7); });
+  return ids;
+}
+
+// An order folder may only be one directly inside a supplier folder the desk set, or one the desk linked to an order
+// (its link pasted on New order / Link folder): nothing gets written anywhere else.
+function checkOrderFolder_(ss, folderId) {
+  const parents = supplierFolderIds_(ss);
+  const folder = DriveApp.getFolderById(folderId);
+  const it = folder.getParents();
+  while (it.hasNext()) if (parents[it.next().getId()]) return folder;
+  const linked = readDeskOrders(ss, ss.getSpreadsheetTimeZone()).some(function (o) { return o.folder === folderId; });
+  if (linked) return folder;
+  throw new Error('"' + folder.getName() + '" is not inside a supplier folder set on Products and rules, nor linked to an order, so nothing was saved there.');
+}
+
+// Read only. what=folder: a folder's name. what=folders: the order folders in a supplier folder, newest first.
+// what=files: the files in an order folder.
+function driveRead(ss, what, id) {
+  if (!id || !/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, error: 'No folder id.' };
+  try {
+    if (what === 'folder') {             // a pasted link: its name, and the folder it is in (the supplier's folder)
+      const f = DriveApp.getFolderById(id), ps = f.getParents(), p = ps.hasNext() ? ps.next() : null;
+      return { ok: true, id: id, name: f.getName(), url: f.getUrl(), parentId: p ? p.getId() : '', parentName: p ? p.getName() : '' };
+    }
+    if (what === 'folders') {
+      if (!supplierFolderIds_(ss)[id]) return { ok: false, error: 'That folder is not a supplier folder set on Products and rules.' };
+      const list = [], it = DriveApp.getFolderById(id).getFolders();
+      while (it.hasNext()) {
+        const f = it.next();
+        list.push({ id: f.getId(), name: f.getName(), created: f.getDateCreated().toISOString(), updated: f.getLastUpdated().toISOString(), url: f.getUrl() });
+      }
+      list.sort(function (a, b) { return a.created < b.created ? 1 : -1; });
+      return { ok: true, folders: list };
+    }
+    if (what === 'files') {
+      const folder = checkOrderFolder_(ss, id), list = [], it = folder.getFiles();
+      while (it.hasNext()) {
+        const f = it.next();
+        list.push({ id: f.getId(), name: f.getName(), size: f.getSize(), updated: f.getLastUpdated().toISOString(), url: f.getUrl() });
+      }
+      list.sort(function (a, b) { return a.updated < b.updated ? 1 : -1; });
+      return { ok: true, name: folder.getName(), url: folder.getUrl(), files: list };
+    }
+    return { ok: false, error: 'Ask for folder, folders or files.' };
+  } catch (err) {
+    return { ok: false, error: 'Google Drive: ' + String(err && err.message || err) };
+  }
+}
+
+// A document for an order (the PI or PL uploaded on the website, or a mail's attachment from the mail computer):
+// added to the order's folder, unless a file with the same name and size is already there. Listed in Order files.
+function saveToFolder(ctx, b) {
+  need(b, ['folderId', 'fileName', 'data']);
+  const folder = checkOrderFolder_(ctx.ss, b.folderId);
+  const bytes = Utilities.base64Decode(b.data);
+  const name = String(b.fileName).replace(/[\\/]+/g, '-').slice(0, 200);
+  const same = folder.getFilesByName(name);
+  while (same.hasNext()) {
+    const f = same.next();
+    if (f.getSize() === bytes.length) return { skipped: true, fileId: f.getId(), url: f.getUrl(), why: 'already in the folder' };
+  }
+  const file = folder.createFile(Utilities.newBlob(bytes, b.mimeType || MimeType.PLAIN_TEXT, name));
+  const sh = ensureTab(ctx.ss, TABS.orderFiles, FILE_HEAD, [1, 2, 3, 7]);
+  sh.appendRow([file.getId(), b.orderId || '', b.folderId, name, bytes.length, b.from || 'website', b.mailId || '', file.getUrl(), stamp(ctx), ctx.who]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.orderFiles, b.orderId || name, folder.getName(), '', name]);
+  return { skipped: false, fileId: file.getId(), url: file.getUrl() };
+}
+
+// A product added on Products and rules: a new row at the end of the supplier's rows in "Final Manage Inventory"
+// (and in "Copy of Final Manage Inventory", where the sales are), with the formulas of the row above copied down;
+// and a row in Desk products with what only the website uses (pack size, price).
+function addProduct(ctx, b) {
+  need(b, ['productId', 'supplierId', 'supplier', 'name']);
+  const sec = section(ctx.ss, b.supplier);
+  const want = norm(b.name);
+  if (sec.rows.some(function (row) { return norm(sec.values[row - 1][COL.item - 1]) === want; })) {
+    throw new Error('"' + b.name + '" is already under ' + b.supplier + ' in ' + TABS.planning + '.');
+  }
+  const typed = {};
+  typed[COL.item] = String(b.name).trim();
+  if (b.asin) typed[4] = String(b.asin).trim();
+  if (b.monthly != null && b.monthly !== '') typed[5] = num(b.monthly);
+  typed[COL.lucknow] = 0;
+  const planRow = insertBelow_(ctx, sec.sh, sec.rows[sec.rows.length - 1], typed);
+
+  let salesRow = null;
+  const sales = ctx.ss.getSheetByName(TABS.sales);
+  if (sales && sales.getLastRow() >= 2) {
+    const first = sec.values[sec.rows[0] - 1][COL.supplier - 1];
+    const col = sales.getRange(1, 1, sales.getLastRow(), 1).getValues();
+    let lastOf = 0;
+    col.forEach(function (r, i) { if (norm(r[0]) === norm(first)) lastOf = i + 1; });
+    if (lastOf) {
+      const t2 = {}; t2[3] = String(b.name).trim(); if (b.asin) t2[4] = String(b.asin).trim();
+      salesRow = insertBelow_(ctx, sales, lastOf, t2);
+    }
+  }
+
+  const sh = ensureTab(ctx.ss, TABS.deskProducts, PRODUCT_HEAD, [1, 5]);
+  if (findRow(sh, 1, b.productId)) throw new Error('A product with id ' + b.productId + ' is already in Desk products.');
+  sh.appendRow([b.productId, b.supplierId, b.supplier, String(b.name).trim(), b.asin || '', num(b.cartonQty) || '', num(b.roundTo) || '',
+    num(b.priceUsd) || '', num(b.minQty) || '', stamp(ctx), ctx.who]);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.planning, b.name, 'row ' + planRow, '', 'new product']);
+  return { row: planRow, salesRow: salesRow };
+}
+
+// A new row under `row`: the row's supplier columns (A, B) and formulas copied, then the typed values (column number → value).
+// Typed values never go over a formula.
+function insertBelow_(ctx, sh, row, typed) {
+  const width = sh.getLastColumn();
+  sh.insertRowAfter(row);
+  const src = sh.getRange(row, 1, 1, width), dst = sh.getRange(row + 1, 1, 1, width);
+  const f = src.getFormulasR1C1()[0], v = src.getValues()[0];
+  const out = dst.getValues()[0];
+  for (let c = 0; c < width; c++) {
+    if (f[c]) out[c] = f[c];
+    else if (c < 2) out[c] = v[c];          // supplier name, from
+    else out[c] = '';
+  }
+  Object.keys(typed).forEach(function (k) { const c = Number(k) - 1; if (!f[c]) out[c] = typed[k]; });
+  dst.setFormulasR1C1([out.map(function (x, c) { return f[c] ? x : ''; })]);
+  out.forEach(function (x, c) { if (!f[c] && x !== '' && x != null) sh.getRange(row + 1, c + 1).setValue(x); });
+  return row + 1;
+}
+
 // From the Build order screen: a PO / suggested PI, saved so PO, suggested PI and confirmed PI can be compared later.
 function saveBuild(ctx, b) {
   need(b, ['buildId', 'supplier', 'lines']);
@@ -389,10 +611,19 @@ function mailState(ctx, b) {
 // A new supplier order, from an accepted PI mail: quantities into a free order column,
 // a row in "order tracking", and a row in "Desk orders".
 function newOrder(ctx, b) {
-  need(b, ['orderId', 'supplier', 'orderNo', 'slot']);
+  need(b, ['orderId', 'supplier', 'orderNo']);
   const n = leadingInt(b.orderNo);
   const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
   if (findRow(desk, 1, b.orderId)) throw new Error(b.supplier + '\'s ' + b.orderNo + ' order is already in the Desk orders tab.');
+  if (b.slot == null || b.slot === '') {
+    // all four order columns are in use: the quantities go to Desk order lines until a column is free (moveToColumn)
+    const added = addDeskLines_(ctx, b, b.lines || [], 'PI received, no free order column');
+    upsertDeskOrder(ctx, desk, b, { stage: b.stage, eta: b.eta, pending: b.pending, docs: b.docs, log: b.log,
+      folder: b.folder, piDate: b.piDate, piTotal: b.piTotal });
+    const tracking = addTrackingLine(ctx, b, (b.trackingLine || 'PI received, order added from the website') +
+      '. No free order column in the sheet yet: quantities kept in Desk order lines');
+    return { column: null, lines: added, tracking: tracking };
+  }
 
   const sec = section(ctx.ss, b.supplier);
   const col = slotColumn(b.slot);
@@ -407,8 +638,40 @@ function newOrder(ctx, b) {
   if (n) setCell(ctx, sec.sh, sec.head, col, 'order ' + n, '(titles above ' + b.supplier + ')');
   lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty, l.item); });
 
-  upsertDeskOrder(ctx, desk, b, { stage: b.stage, eta: b.eta, pending: b.pending, docs: b.docs, log: b.log });
+  upsertDeskOrder(ctx, desk, b, { stage: b.stage, eta: b.eta, pending: b.pending, docs: b.docs, log: b.log,
+    folder: b.folder, piDate: b.piDate, piTotal: b.piTotal });
   const tracking = addTrackingLine(ctx, b, b.trackingLine || 'PI received, order added from the website');
+  return { column: colLetter(col), lines: lines.length, tracking: tracking };
+}
+
+// Quantities of an order with no order column: one row each in Desk order lines (the newest row of an item counts)
+function addDeskLines_(ctx, b, lines, note) {
+  const sh = ensureTab(ctx.ss, TABS.deskLines, LINE_HEAD, [1]);
+  const rows = lines.map(function (l) { return [b.orderId, b.supplier, l.item, Math.round(num(l.qty) || 0), stamp(ctx), ctx.who, note || '']; })
+    .filter(function (r) { return r[2]; });
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, LINE_HEAD.length).setValues(rows);
+  ctx.log.push([stamp(ctx), ctx.who, ctx.action, TABS.deskLines, b.orderId, '', '', rows.length + ' lines']);
+  return rows.length;
+}
+
+// An order kept in Desk order lines gets a free order column: its quantities are written there (only into an empty column)
+function moveToColumn(ctx, b) {
+  need(b, ['orderId', 'supplier', 'orderNo', 'slot', 'lines']);
+  const sec = section(ctx.ss, b.supplier);
+  const col = slotColumn(b.slot);
+  const used = sec.rows.filter(function (row) { return num(sec.values[row - 1][col - 1]) > 0; });
+  if (used.length) {
+    throw conflict('The ' + label(sec, col) + ' column for ' + b.supplier + ' already has quantities, so nothing was moved.',
+      used.slice(0, 5).map(function (row) { return sec.values[row - 1][COL.item - 1] + ': ' + sec.values[row - 1][col - 1]; }));
+  }
+  const n = leadingInt(b.orderNo);
+  const lines = b.lines.map(function (l) { return { row: itemRow(sec, l.item), item: l.item, qty: Math.round(num(l.qty) || 0) }; })
+    .filter(function (l) { return l.qty > 0; });
+  if (n) setCell(ctx, sec.sh, sec.head, col, 'order ' + n, '(titles above ' + b.supplier + ')');
+  lines.forEach(function (l) { setCell(ctx, sec.sh, l.row, col, l.qty, l.item); });
+  const desk = ensureTab(ctx.ss, TABS.deskOrders, DESK_HEAD, [7]);
+  upsertDeskOrder(ctx, desk, b, {});
+  const tracking = addTrackingLine(ctx, b, 'Quantities put in the ' + label(sec, col) + ' order column');
   return { column: colLetter(col), lines: lines.length, tracking: tracking };
 }
 
@@ -416,8 +679,10 @@ function newOrder(ctx, b) {
 function updateOrder(ctx, b) {
   need(b, ['orderId', 'supplier']);
   let lines = [];
-  if (b.lines && b.lines.length) {
-    if (b.slot == null) throw new Error('This order has no order column in the sheet yet, so its quantities can\'t be written.');
+  if (b.lines && b.lines.length && (b.slot == null || b.slot === '')) {
+    lines = b.lines;                                   // no order column yet: the new quantities are added to Desk order lines
+    addDeskLines_(ctx, b, b.lines, 'Updated quantities');
+  } else if (b.lines && b.lines.length) {
     const sec = section(ctx.ss, b.supplier);
     const col = slotColumn(b.slot);
     const clashes = [];
@@ -535,6 +800,11 @@ function upsertDeskOrder(ctx, sh, b, f) {
   if (f.earlierRefs != null) next[12] = [].concat(f.earlierRefs).join(', ');
   if (f.completion != null) next[13] = f.completion;
   if (f.balanceDue != null) next[14] = f.balanceDue;
+  if (f.folder != null) next[15] = f.folder;
+  if (f.piDate != null) next[16] = f.piDate;
+  if (f.piTotal != null) next[17] = f.piTotal;
+  if (f.advanceUsd != null) next[18] = f.advanceUsd;
+  if (f.advanceOn != null) next[19] = f.advanceOn;
   const at = row || sh.getLastRow() + 1;
   if (sh.getLastColumn() < DESK_HEAD.length) sh.getRange(1, 1, 1, DESK_HEAD.length).setValues([DESK_HEAD]);   // titles for new columns
   sh.getRange(at, 1, 1, DESK_HEAD.length).setValues([next]);
@@ -612,8 +882,10 @@ function archiveDeskOrder(ctx, b, why, received) {
   if (row) {
     values = desk.getRange(row, 1, 1, DESK_HEAD.length).getValues()[0];
   } else {
-    values = [b.orderId, b.supplier, b.orderNo || '', b.ref || '', colLetter(slotColumn(b.slot)), '', '', '', '', '', '', '', '', '', ''];
+    values = [b.orderId, b.supplier, b.orderNo || '', b.ref || '', colLetter(slotColumn(b.slot))];
   }
+  while (values.length < DESK_HEAD.length) values.push('');
+  if (arch.getLastColumn() < ARCHIVE_HEAD.length) arch.getRange(1, 1, 1, ARCHIVE_HEAD.length).setValues([ARCHIVE_HEAD]);   // titles for new columns
   arch.getRange(arch.getLastRow() + 1, 1, 1, ARCHIVE_HEAD.length).setValues([
     values.slice(0, DESK_BASE).concat([stamp(ctx), ctx.who, why, received]).concat(values.slice(DESK_BASE))]);
   if (row) desk.deleteRow(row);
@@ -711,4 +983,14 @@ function testFeed() {
   const out = JSON.parse(doGet({ parameter: { token: token_() } }).getContent());
   Logger.log(out.ok ? ('OK: ' + out.planning.length + ' planning rows, ' + out.amazon.length + ' Amazon rows, ' +
     out.openSale.length + ' open-sale rows, ' + out.deskOrders.length + ' desk orders') : ('Problem: ' + out.error));
+}
+
+// Run once from the editor after pasting this version: Google asks for Google Drive access (Allow), and the log shows
+// whether this account can open Sarah's folder in Direct imports. Reads only.
+function testDrive() {
+  const id = readSettings(SpreadsheetApp.getActiveSpreadsheet())['folder:sarah'] || '128hAzS5DMdr8vvgmDKe7TQgqh1VAnNFR';
+  const f = DriveApp.getFolderById(id), it = f.getFolders();
+  let n = 0;
+  while (it.hasNext() && n < 100) { it.next(); n++; }
+  Logger.log('Drive OK as ' + Session.getEffectiveUser().getEmail() + ': "' + f.getName() + '" has ' + n + ' order folders.');
 }

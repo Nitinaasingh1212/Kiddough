@@ -53,7 +53,7 @@ window.SAMPLE_DATA = {
    "makes": "NBR edge and corner guards, locks",
    "origin": "China",
    "leadMonths": 4,
-   "targetMonths": 4.5,
+   "targetMonths": 4.4,
    "nextOrderNo": 26
   },
   {
@@ -80,7 +80,7 @@ window.SAMPLE_DATA = {
    "makes": "Potty seats, bath tubs",
    "origin": "China",
    "leadMonths": 4,
-   "targetMonths": 4.5,
+   "targetMonths": 4.4,
    "nextOrderNo": null
   },
   {
@@ -89,7 +89,7 @@ window.SAMPLE_DATA = {
    "makes": "Safety belts",
    "origin": "China",
    "leadMonths": 4,
-   "targetMonths": 4.5,
+   "targetMonths": 4.4,
    "nextOrderNo": null
   },
   {
@@ -1267,7 +1267,7 @@ window.SAMPLE_DATA = {
    "roundTo": 70,
    "cartonQty": 70,
    "minQty": null,
-   "targetMonths": 4.7
+   "targetMonths": null
   },
   {
    "id": "lion-printed-corner-guard",
@@ -1951,7 +1951,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "grey-bed-rail-6-5ft",
@@ -1991,7 +1991,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "grey-bed-rail-5ft",
@@ -2031,7 +2031,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "grey-bed-rails-6-25ft",
@@ -2071,7 +2071,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "grey-bed-rails-5-5ft",
@@ -2099,7 +2099,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "grey-bed-rails-7ft",
@@ -2128,7 +2128,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.4
+   "targetMonths": null
   },
   {
    "id": "6ft-connecting-rod",
@@ -2168,7 +2168,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "5ft-connecting-rod",
@@ -2191,7 +2191,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "6-5ft-connecting-rod",
@@ -2214,7 +2214,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "off-white-bed-rail-6ft",
@@ -2254,7 +2254,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "off-white-bed-rail-6-5ft",
@@ -2294,7 +2294,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "off-white-bed-rail-5ft",
@@ -2330,7 +2330,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "off-white-bed-rails-6-25ft",
@@ -2362,7 +2362,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "off-white-bed-rails-5-5ft",
@@ -2390,7 +2390,7 @@ window.SAMPLE_DATA = {
    "roundTo": 3,
    "cartonQty": 3,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "supporting-rod-5ft",
@@ -2413,7 +2413,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "supporting-rod-5-5ft",
@@ -2436,7 +2436,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "supporting-rod-6ft",
@@ -2459,7 +2459,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "supporting-rod-6-25ft",
@@ -2482,7 +2482,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "supporting-rod-6-5ft",
@@ -2510,7 +2510,7 @@ window.SAMPLE_DATA = {
    "roundTo": null,
    "cartonQty": null,
    "minQty": null,
-   "targetMonths": 4.3
+   "targetMonths": null
   },
   {
    "id": "safety-gate",

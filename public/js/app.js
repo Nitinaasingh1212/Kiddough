@@ -17,7 +17,8 @@
   var S = {
     data: null, results: [], byId: {}, suppliersById: {}, ordersById: {},
     view: 'reorder', filter: 'need', search: '', productSearch: '',
-    expanded: {}, edits: {}, reasonFor: {}, errors: {}, editingOrder: null, settingsError: ''
+    expanded: {}, edits: {}, reasonFor: {}, errors: {}, editingOrder: null, settingsError: '',
+    folderFiles: {}, folderLists: {}, folderNames: {}, linkingFolder: null
   };
 
   var STATUS = { runout: 'Will run out', order: 'Order now', ok: 'Enough stock', nodata: 'No sales data' };
@@ -40,6 +41,8 @@
     });
   }
   function fmt(n) { return n == null ? '' : E.fmt(n); }
+  function fmtUsd(n) { return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function todayIso() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function usd(n) { return n == null ? '' : '$' + Math.round(n).toLocaleString('en-IN'); }
   function daysBetween(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
   function longDate(iso) {
@@ -80,6 +83,8 @@
     recompute();
     renderChrome();
     if (window.BuildOrder) window.BuildOrder.init({ S: S, API: API, E: E, esc: esc, fmt: fmt, decision: decision, toast: toast, firstName: firstName });
+    if (window.NewOrder) window.NewOrder.init({ S: S, API: API, E: E, esc: esc, fmt: fmt, toast: toast, firstName: firstName, ordinal: ordinal,
+      orderLabel: orderLabel, conflictText: conflictText, recompute: recompute, render: render, renderOrders: renderOrders });
     window.addEventListener('hashchange', route);
     route();
     if (API.mode === 'sheet') {
@@ -115,7 +120,10 @@
   function clock(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
   function userBusy() {
     var a = document.activeElement;
-    return $dialog.open || !!(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.type !== 'search');
+    // only typing holds a redraw back: a dropdown, tick box or button that kept the focus must not freeze the screen
+    // (it did: the Mails list stayed on old mails while the header said it had read the new ones)
+    return $dialog.open || !!(a && (a.tagName === 'TEXTAREA' ||
+      (a.tagName === 'INPUT' && !/^(search|checkbox|radio|file|button|submit)$/.test(a.type))));
   }
   async function readSheet(manual) {
     if (S.reading) return;
@@ -476,6 +484,30 @@
       '<p class="runway-note' + (bad ? ' bad' : '') + '">' + esc(note) + '</p>';
   }
 
+  // Under "Why this number": the sales behind "Sale a month", month by month where the sheet has them
+  function saleHistoryHTML(r) {
+    var h = r.product.saleHistory || {}, a = h.amazon, open = (h.open || []).slice(-6);
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var rows = '';
+    if (a && a.t30 != null) {
+      var cells = [['Last 7 days', a.t7], ['Last 30 days', a.t30]];
+      if (a.t60 != null) cells.push(['31 to 60 days ago', Math.max(0, a.t60 - a.t30)]);
+      if (a.t90 != null) cells.push(a.t60 != null ? ['61 to 90 days ago', Math.max(0, a.t90 - a.t60)] : ['Last 90 days', a.t90]);
+      rows += '<tr><th scope="row">Amazon (FBA report)</th>' + cells.filter(function (c) { return c[1] != null; }).map(function (c) {
+        return '<td><span class="sub">' + c[0] + '</span>' + fmt(c[1]) + '</td>'; }).join('') + '</tr>';
+    }
+    if (open.length) {
+      rows += '<tr><th scope="row">Daily open sale (other channels)</th>' + open.map(function (m) {
+        var y = Number(m.month.slice(0, 4)), mo = Number(m.month.slice(5, 7));
+        var full = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+        return '<td><span class="sub">' + MON[mo - 1] + (m.days < full ? ' (' + m.days + ' days)' : '') + '</span>' + fmt(m.qty) + '</td>'; }).join('') + '</tr>';
+    }
+    var buf = Math.round(((S.data.rules || {}).salesBuffer || 0) * 100);
+    return '<div class="sale-hist"><h4>Sale history</h4>' + (rows ? '<table>' + rows + '</table>' : '') +
+      '<p class="note-line">"Sale a month" looks at the last 30 days only: Amazon\'s last 30 days plus other channels\' last 30 days, plus ' + buf +
+      '%. If your own estimate is higher, the estimate is used. "Rising" or "Slowing" compares the last 30 days with the 90-day average on Amazon and with September on other channels.</p></div>';
+  }
+
   function lineHTML(r) {
     var p = r.product, d = decision(r.id), qty = chosenQty(r);
     var edited = !d && S.edits[r.id] != null && S.edits[r.id] !== r.qty;
@@ -513,7 +545,7 @@
           '<button type="button" class="btn quiet" data-act="cancel-reason" data-id="' + r.id + '">Cancel</button>' +
           '</div>';
       }
-      why = '<div class="why" id="' + wid + '"><ol>' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ol>' +
+      why = '<div class="why" id="' + wid + '"><ol>' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ol>' + saleHistoryHTML(r) +
         (S.errors[r.id] ? '<p class="error" role="alert">' + esc(S.errors[r.id]) + '</p>' : '') + form +
         (d && d.reason ? '<p class="note-line">Reason: ' + esc(d.reason) + (d.note ? '. ' + esc(d.note) : '') + '</p>' : '') + '</div>';
     }
@@ -673,7 +705,9 @@
     S.data.orders.forEach(function (o) { (bySup[o.supplier] = bySup[o.supplier] || []).push(o); });
     var linesByOrder = {};
     S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { (linesByOrder[l.order] = linesByOrder[l.order] || []).push({ productId: p.id, name: p.name, qty: l.qty, lucknow: p.lucknow || 0, desk: !!l.desk }); }); });
-    $main.innerHTML = '<section class="day"><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></section>' +
+    var NO = window.NewOrder;
+    $main.innerHTML = '<section class="day day-actions"><div><h1>Open orders</h1><p class="lede">Every supplier order not yet in Lucknow. The arrival dates here decide where shipments sit on the order list bars.</p></div>' +
+        (NO && !NO.isOpen() ? NO.buttonHTML() : '') + '</section>' + (NO ? NO.panelHTML() : '') +
       S.data.suppliers.filter(function (s) { return bySup[s.id]; }).map(function (sup) {
         return '<section class="order-group"><h2>' + esc(sup.name) + '</h2>' +
           bySup[sup.id].sort(function (a, b) { return a.eta < b.eta ? -1 : 1; }).map(function (o) { return orderHTML(o, sup, linesByOrder[o.id] || []); }).join('') +
@@ -714,7 +748,12 @@
   }
 
   // ---------- Request letter dialog: the order's numbers for the bank form ----------
-  // PI amount = the order's quantities × the supplier's PI prices (catalogue), like Build order. 30% advance.
+  // PI amount = the PI's own total (read from the PI on New order / Update PI), else the order's quantities × the supplier's
+  // PI prices (catalogue), like Build order.
+  // 1st letter: the advance (30%) of the PI total; opening the HDFC form records it on the order (Advance paid).
+  // 2nd letter: the PI total as it is now less the advance actually paid, so a PI that changed after the advance is settled here.
+  // Goods Description is always "Baby Products".
+  var GOODS = 'Baby Products';
   function piAmountFor(o) {
     var cat = (S.data.catalogue || {})[o.supplier];
     var rowBy = {};
@@ -749,10 +788,21 @@
       return parts.join(' ');
     }
     var cents = Math.round((Number(v) || 0) * 100), d = Math.floor(cents / 100), c = cents % 100;
-    return 'US Dollars ' + whole(d) + (c ? ' and Cents ' + whole(c) : '') + ' Only';
+    // the way the bank form is filled: "Five Thousand One Hundred Fifty Four dollars and Forty Eight cents Only"
+    return whole(d) + (d === 1 ? ' dollar' : ' dollars') + (c ? ' and ' + whole(c) + (c === 1 ? ' cent' : ' cents') : '') + ' Only';
   }
 
   function money(v) { return (Math.round((Number(v) || 0) * 100) / 100).toFixed(2); }
+
+  // Expected date of despatch on the request letter: always one month after the PI date (31 Jan -> 28 Feb)
+  function monthAfter(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+    if (!m) return '';
+    var y = +m[1], mo = +m[2] + 1, d = +m[3];
+    if (mo > 12) { mo = 1; y++; }
+    d = Math.min(d, new Date(Date.UTC(y, mo, 0)).getUTCDate());
+    return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  }
 
   function openPay(orderId, letter) {
     var o = S.data.orders.find(function (x) { return x.id === orderId; });
@@ -760,27 +810,36 @@
     var links = S.payLinks && S.payLinks[orderId];
     if (!o || !sup || !links) return;
     var which = letter === 2 ? 'second' : 'first';
-    var pa = piAmountFor(o);
+    var pa = o.piTotal > 0 ? { amount: o.piTotal, fromPi: true } : piAmountFor(o);
     var pct = (((window.REORDER_CONFIG || {}).paymentLinks || {})[sup.id] || {}).advancePercent || 30;
-    var remit = letter === 2 ? pa.amount * (1 - pct / 100) : pa.amount * pct / 100;
-    var note = pa.lines ? (pa.priced === pa.lines ? 'From this order\'s ' + pa.lines + ' lines × ' + esc(firstName(sup)) + '\'s PI prices.'
+    var adv = o.advanceUsd > 0 ? o.advanceUsd : null;
+    var remit = letter === 2 ? (adv != null ? pa.amount - adv : pa.amount * (1 - pct / 100)) : pa.amount * pct / 100;
+    var note = pa.fromPi ? 'The PI\'s total' + (o.piDate ? ' (PI of ' + E.fmtDate(o.piDate) + ')' : '') + ', as read from the PI file.'
+      : pa.lines ? (pa.priced === pa.lines ? 'From this order\'s ' + pa.lines + ' lines × ' + esc(firstName(sup)) + '\'s PI prices (upload the PI with Update PI to use its own total).'
         : 'Only ' + pa.priced + ' of ' + pa.lines + ' lines have a PI price, so check this against the PI.')
       : 'This order has no product quantities here: type the PI amount.';
+    var advNote = letter !== 2 ? 'Opening the HDFC form records this advance on the order, so the 2nd letter asks for the rest.'
+      : adv != null ? 'Advance paid' + (o.advanceOn ? ' on ' + E.fmtDate(o.advanceOn) : '') + ': $' + fmtUsd(adv) + '. The balance is the PI total less this' +
+          (Math.abs(adv - pa.amount * pct / 100) > 1 ? ' (the PI total has changed since the advance, so the difference is settled here).' : '.')
+      : 'No advance is recorded for this order, so ' + pct + '% of the PI total is taken as paid. Type what was actually paid.';
     $dialog.innerHTML =
       '<div class="dlg-head"><div><h2 id="draft-title">' + (letter === 2 ? '2nd' : '1st') + ' request letter: ' + esc(sup.name) + ', ' + esc(orderLabel(o)) + '</h2>' +
         '<p>' + (letter === 2 ? 'Balance payment.' : 'Advance payment.') + ' Check the numbers, then open the HDFC form: SmartFill fills these into it (and your saved profile fills the rest).</p></div>' +
         '<button type="button" class="btn quiet" data-act="close-draft" aria-label="Close">Close</button></div>' +
-      '<div class="dlg-body pay-form" data-order="' + esc(o.id) + '" data-letter="' + letter + '">' +
+      '<div class="dlg-body pay-form" data-order="' + esc(o.id) + '" data-letter="' + letter + '" data-hsn="' + esc(((window.REORDER_CONFIG || {}).hsnCodes || {})[sup.id] || '') + '">' +
         '<label class="field">PI number (Invoice Number)<input type="text" id="pay-pi" value="' + esc(hasNumber(o.ref) ? o.ref : '') + '"></label>' +
         '<label class="field">PI amount, USD (Amount)<input type="number" step="0.01" min="0" id="pay-pi-amount" value="' + (pa.amount ? money(pa.amount) : '') + '"></label>' +
         '<p class="note-line">' + note + '</p>' +
-        '<label class="field">Advance %<input type="number" step="1" min="0" max="100" id="pay-pct" value="' + pct + '"></label>' +
+        (letter === 2
+          ? '<label class="field">Advance paid, USD<input type="number" step="0.01" min="0" id="pay-adv" value="' + money(adv != null ? adv : pa.amount * pct / 100) + '"></label>'
+          : '<label class="field">Advance %<input type="number" step="1" min="0" max="100" id="pay-pct" value="' + pct + '"></label>') +
+        '<p class="note-line">' + advNote + '</p>' +
         '<label class="field">' + (letter === 2 ? 'Balance to remit' : 'Advance to remit') + ', USD (Total Amount to be remitted / Amount of Remittance)' +
           '<input type="number" step="0.01" min="0" id="pay-remit" value="' + (remit ? money(remit) : '') + '"></label>' +
         '<p class="note-line" id="pay-words">' + (remit ? esc(usdWords(remit)) : '') + '</p>' +
-        '<label class="field">Goods Description<input type="text" id="pay-goods" value="' + esc(sup.makes || '') + '"></label>' +
+        '<label class="field">Goods Description<input type="text" id="pay-goods" value="' + GOODS + '"></label>' +
         '<label class="field">PI date (pick it on the form by hand)<input type="date" id="pay-pi-date" value="' + esc(o.piDate || '') + '"></label>' +
-        '<label class="field">Expected date of despatch (pick it on the form by hand)<input type="date" id="pay-despatch" value="' + esc(o.completion || '') + '"></label>' +
+        '<label class="field">Expected date of despatch: PI date + 1 month (pick it on the form by hand)<input type="date" id="pay-despatch" value="' + esc(monthAfter(o.piDate) || o.completion || '') + '"></label>' +
         '<p class="error" id="pay-error" role="alert"></p>' +
       '</div>' +
       '<div class="dlg-foot"><button type="button" class="btn" data-act="pay-copy">Copy details</button>' +
@@ -795,16 +854,19 @@
     if (!box) return;
     var letter = Number(box.dataset.letter);
     var v = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-    var piAmt = parseFloat(v('pay-pi-amount')) || 0, pct = parseFloat(v('pay-pct'));
-    if (changed === 'pay-pi-amount' || changed === 'pay-pct') {
-      var r = letter === 2 ? piAmt * (1 - (pct || 0) / 100) : piAmt * (pct || 0) / 100;
-      document.getElementById('pay-remit').value = r ? money(r) : '';
+    var piAmt = parseFloat(v('pay-pi-amount')) || 0, pct = parseFloat(v('pay-pct')), adv = parseFloat(v('pay-adv')) || 0;
+    if (changed === 'pay-despatch') box.dataset.despatchTyped = '1';
+    if (changed === 'pay-pi-date' && !box.dataset.despatchTyped) document.getElementById('pay-despatch').value = monthAfter(v('pay-pi-date'));
+    if (changed === 'pay-pi-amount' || changed === 'pay-pct' || changed === 'pay-adv') {
+      var r = letter === 2 ? piAmt - adv : piAmt * (pct || 0) / 100;
+      document.getElementById('pay-remit').value = r > 0 ? money(r) : '';
     }
     var remit = parseFloat(v('pay-remit')) || 0;
     document.getElementById('pay-words').textContent = remit ? usdWords(remit) : '';
     var order = {
       letter: letter, pi: v('pay-pi'), piAmount: piAmt ? money(piAmt) : '', remit: remit ? money(remit) : '',
-      remitWords: remit ? usdWords(remit) : '', goods: v('pay-goods'), piDate: v('pay-pi-date'), despatch: v('pay-despatch')
+      remitWords: remit ? usdWords(remit) : '', goods: v('pay-goods') || GOODS, piDate: v('pay-pi-date'), despatch: v('pay-despatch'),
+      hsn: box.dataset.hsn || '', advance: letter === 2 && adv ? money(adv) : ''
     };
     var go = $dialog.querySelector('.pay-go');
     go.setAttribute('data-smartfill-order', JSON.stringify(order));
@@ -815,11 +877,35 @@
 
   $dialog.addEventListener('input', function (ev) { if (ev.target.closest('.pay-form')) payUpdate(ev.target.id); });
 
+  // 1st letter: the advance is recorded on the order (Advance paid USD / on), for the 2nd letter. 2nd letter: a note.
+  // The PI total typed in the dialog is kept too when the order had none.
+  async function recordPay(orderId, p) {
+    var o = S.ordersById[orderId];
+    if (!o || !(parseFloat(p.remit) > 0)) return;
+    var before = JSON.parse(JSON.stringify(o)), patch = {}, amt = Math.round(parseFloat(p.remit) * 100) / 100;
+    if (p.letter === 1) {
+      if (o.advanceUsd === amt && o.advanceOn) return;
+      patch.advanceUsd = amt; patch.advanceOn = todayIso();
+      patch.log = (o.log || []).concat(['1st request letter: advance $' + fmtUsd(amt) + ' (HDFC form opened ' + E.fmtDate(patch.advanceOn) + ')']);
+    } else {
+      var line = '2nd request letter: balance $' + fmtUsd(amt) + ' (HDFC form opened ' + E.fmtDate(todayIso()) + ')';
+      if ((o.log || []).indexOf(line) >= 0) return;
+      patch.log = (o.log || []).concat([line]);
+    }
+    var piAmt = Math.round((parseFloat(p.piAmount) || 0) * 100) / 100;
+    if (piAmt > 0 && !(o.piTotal > 0)) patch.piTotal = piAmt;
+    Object.assign(o, patch);
+    try { await API.updateOrder(orderId, patch, before); toast((p.letter === 1 ? 'Advance $' + fmtUsd(amt) + ' recorded on ' : '2nd letter noted on ') + orderLabel(o) + (API.writes ? ' in the sheet.' : '.')); }
+    catch (e) { Object.keys(patch).forEach(function (k) { o[k] = before[k]; }); toast('Not recorded on the order: ' + conflictText(e)); }
+    renderOrders();
+  }
+
   function payText() {
     var o = payUpdate('copy');
     return ['Invoice Number: ' + o.pi, 'Invoice Date: ' + o.piDate, 'Amount (PI): ' + o.piAmount, 'Total Amount to be remitted: ' + o.remit,
       'In words: ' + o.remitWords, 'Amount of Remittance: ' + o.remit, 'Part Payment done earlier: ' + (o.letter === 2 ? 'Yes' : 'No'),
-      'Goods Description: ' + o.goods, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: PI NO. ' + o.pi].join('\n');
+      'Goods Description: ' + o.goods, 'HSN Code: ' + o.hsn, 'Expected Date of Despatch: ' + o.despatch, 'Special Ref in SWIFT: ' + o.pi]
+      .concat(o.letter === 2 ? ['Currency of Remittance: USD', 'Amount of Remittance (advance paid): ' + o.advance] : []).join('\n');
   }
 
   function orderHTML(o, sup, lines) {
@@ -835,6 +921,9 @@
         '<label class="field grow" style="flex:1;min-width:240px">Next step<input type="text" id="of-pending" value="' + esc(o.pending || '') + '"></label>' +
         '<label class="field">Order completion<input type="date" id="of-completion" value="' + esc(o.completion || '') + '" title="When the supplier says the goods will be ready"></label>' +
         '<label class="field">Balance due by<input type="date" id="of-balance" value="' + esc(o.balanceDue || '') + '" title="The deadline for the balance payment (2nd request letter)"></label>' +
+        (sup.origin === 'China' ? '<label class="field">PI total, USD<input type="number" min="0" step="0.01" id="of-pitotal" value="' + (o.piTotal != null ? esc(o.piTotal) : '') + '"></label>' +
+          '<label class="field">Advance paid, USD<input type="number" min="0" step="0.01" id="of-adv" value="' + (o.advanceUsd != null ? esc(o.advanceUsd) : '') + '" title="Recorded when the 1st request letter\'s HDFC form is opened"></label>' +
+          '<label class="field">Advance paid on<input type="date" id="of-advon" value="' + esc(o.advanceOn || '') + '"></label>' : '') +
         '<label class="field grow" style="flex:1 1 100%">Description (added to the tracking notes, with today\'s date)' +
           '<textarea id="of-desc" rows="2" placeholder="For example: 1st request letter given to the bank. Balance to be paid before booking."></textarea></label>' +
         (docs.length ? '<div class="checks" role="group" aria-label="Documents received">' + docs.map(function (x) {
@@ -857,6 +946,7 @@
       }).join('') + '</div>' : '') +
       (o.pending ? '<p class="next"><b>Next:</b> ' + esc(o.pending) + '</p>' : '') +
       (o.log && o.log.length ? '<p class="note-line">' + esc(o.log.join('. ')) + '.</p>' : '') +
+      folderLineHTML(o, sup) + deskLinesHTML(o, sup) +
       (o.noLines
         ? '<p class="note-line">The planning sheet has no product quantities for this order, so it is not counted as on order yet.</p>'
         : lines.length ? '<details><summary>Products in this order (' + lines.length + ')</summary><ul>' +
@@ -872,6 +962,145 @@
           (o.inSheet && o.inSheet.by ? '<span class="note-line">Last saved to the sheet by ' + esc(o.inSheet.by) + (o.inSheet.on ? ', ' + esc(o.inSheet.on) : '') + '</span>' : '') +
           '</div>') +
     '</article>';
+  }
+
+  // ---------- An order whose quantities are in Desk order lines (no free order column in the sheet when it was made) ----------
+  function deskLinesHTML(o, sup) {
+    if (!API.writes || !(S.data.deskLineOrders || {})[o.id]) return '';
+    var free = API.freeSlotFor ? API.freeSlotFor(o) : null;
+    return '<p class="note-line warn">' + esc(firstName(sup)) + '\'s four order columns in the sheet were all in use, so this order\'s quantities are kept in the ' +
+      '<b>Desk order lines</b> tab. They count on the order list as usual. ' +
+      (free != null ? 'A column is free now: <button type="button" class="btn small" data-act="to-column" data-id="' + esc(o.id) + '">Put in an order column</button>'
+        : 'When one of her orders arrives (Mark arrived in Lucknow), put this one in its column from here.') + '</p>';
+  }
+  async function moveToColumn(id) {
+    var o = S.ordersById[id];
+    var lines = [];
+    S.data.products.forEach(function (p) { (p.onOrder || []).forEach(function (l) { if (l.order === id && l.qty > 0) lines.push({ productId: p.id, qty: l.qty }); }); });
+    try {
+      var out = await API.moveToColumn(o, lines);
+      toast(orderLabel(o) + ': ' + lines.length + ' quantities put in column ' + (out && out.column ? out.column : '') + ' of the sheet.');
+      reloadFromSheet();
+    } catch (e) { toast('Not moved: ' + conflictText(e)); }
+  }
+
+  // ---------- The order's folder in Google Drive (Direct imports / supplier / her folder for this order) ----------
+  function driveFolderUrl(id) { return 'https://drive.google.com/drive/folders/' + encodeURIComponent(id); }
+  function supplierFolder(supId) { return (S.data.deskSettings || {})['folder:' + supId] || ''; }
+  function orderNoIn(name) { return window.NewOrder ? window.NewOrder.orderNoIn(name) : ''; }
+  function folderLineHTML(o, sup) {
+    if (o.folder) {
+      var ff = S.folderFiles[o.id];
+      return '<div class="folder-line"><a class="btn small" href="' + esc(driveFolderUrl(o.folder)) + '" target="_blank" rel="noopener">Open folder ↗</a>' +
+        (API.writes ? (ff && ff.files ? '' : '<button type="button" class="btn small quiet" data-act="folder-files" data-id="' + esc(o.id) + '">' + (ff && ff.loading ? 'Reading the folder…' : 'Show its files') + '</button>') : '') +
+        (API.writes ? '<button type="button" class="btn small quiet" data-act="folder-unlink" data-id="' + esc(o.id) + '" title="Only the link is removed: the folder and its files stay in Google Drive">Remove linked folder</button>' : '') +
+        (ff && ff.error ? '<span class="error">' + esc(ff.error) + '</span>' : '') +
+        (ff && ff.files ? '<details open><summary>' + esc(ff.name || 'Folder') + ': ' + ff.files.length + ' file' + (ff.files.length === 1 ? '' : 's') + '</summary><ul class="folder-files">' +
+          ff.files.map(function (f) { return '<li><a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a> <span class="sub">' + esc(String(f.updated).slice(0, 10)) + '</span></li>'; }).join('') +
+          '</ul></details>' : '') + '</div>';
+    }
+    if (!API.writes || sup.origin !== 'China') return '';
+    if (S.linkingFolder !== o.id) return '<div class="folder-line"><span class="note-line">No Google Drive folder linked.</span> <button type="button" class="btn small" data-act="folder-link" data-id="' + esc(o.id) + '">Link folder</button></div>';
+    var pasteBox = '<div class="folder-line"><label class="field grow">' + (supplierFolder(sup.id) ? 'Or paste the folder\'s link' : 'Paste the link of this order\'s folder in Google Drive') +
+      '<input type="text" id="fl-link-' + esc(o.id) + '" placeholder="https://drive.google.com/drive/folders/…"></label>' +
+      '<button type="button" class="btn small primary" data-act="folder-link-save" data-id="' + esc(o.id) + '">Link</button>' +
+      '<button type="button" class="btn small quiet" data-act="folder-link-cancel">Cancel</button></div>';
+    if (!supplierFolder(sup.id)) return pasteBox;
+    var L = S.folderLists[sup.id];
+    if (!L || L.loading) return '<p class="note-line">Reading ' + esc(firstName(sup)) + '\'s folders…</p>';
+    if (L.error) return '<p class="error">' + esc(L.error) + '</p>';
+    var taken = {}; S.data.orders.forEach(function (x) { if (x.folder && x.id !== o.id) taken[x.folder] = true; });
+    var free = L.folders.filter(function (f) { return !taken[f.id]; });
+    var guess = free.filter(function (f) { return o.no && orderNoIn(f.name) === String(o.no); })[0];
+    return '<div class="folder-line"><label class="field grow">Folder for ' + esc(orderLabel(o)) + '<select id="fl-pick-' + esc(o.id) + '"><option value="">Pick a folder</option>' +
+      free.map(function (f) { return '<option value="' + esc(f.id) + '"' + (guess && guess.id === f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>'; }).join('') + '</select></label>' +
+      '<button type="button" class="btn small primary" data-act="folder-link-save" data-id="' + esc(o.id) + '">Link</button>' +
+      '<button type="button" class="btn small quiet" data-act="folder-link-cancel">Cancel</button>' +
+      (guess ? '<span class="note-line">' + esc(guess.name) + ' is named for this order: check it is the right one.</span>' : '') + '</div>' + pasteBox;
+  }
+  async function loadFolderList(supId) {
+    S.folderLists[supId] = { loading: true }; renderOrders();
+    try { var out = await API.driveRead('folders', supplierFolder(supId)); S.folderLists[supId] = { folders: out.folders || [] }; }
+    catch (e) { S.folderLists[supId] = { error: 'Could not list the folders: ' + e.message }; }
+    renderOrders();
+  }
+  async function loadFolderFiles(id) {
+    var o = S.ordersById[id]; if (!o || !o.folder) return;
+    S.folderFiles[id] = { loading: true }; renderOrders();
+    try { var out = await API.driveRead('files', o.folder); S.folderFiles[id] = { name: out.name, files: out.files || [] }; }
+    catch (e) { S.folderFiles[id] = { error: e.message }; }
+    renderOrders();
+  }
+  async function linkFolder(id) {
+    var o = S.ordersById[id], sel = document.getElementById('fl-pick-' + id), link = document.getElementById('fl-link-' + id);
+    if (!o) return;
+    var fid = '', f = null;
+    if (link && link.value.trim()) {                     // a pasted link wins over the list
+      fid = folderId(link.value);
+      if (!fid) { toast('That is not a Google Drive folder link.'); return; }
+      try { f = await API.driveRead('folder', fid); } catch (e) { toast('Could not open that folder: ' + e.message); return; }
+    } else if (sel && sel.value) {
+      fid = sel.value;
+      f = ((S.folderLists[o.supplier] || {}).folders || []).filter(function (x) { return x.id === fid; })[0];
+    }
+    if (!fid) { toast('Pick the folder, or paste its link.'); return; }
+    var other = S.data.orders.filter(function (x) { return x.folder === fid && x.id !== id; })[0];
+    if (other) { toast((f ? f.name : 'That folder') + ' is already the folder of ' + orderLabel(other) + '.'); return; }
+    var before = JSON.parse(JSON.stringify(o)), patch = { folder: fid, log: (o.log || []).concat(['Linked to the Drive folder ' + (f ? f.name : fid)]) };
+    try {
+      await API.updateOrder(id, patch, before);
+      Object.assign(o, patch); S.linkingFolder = null; renderOrders();
+      toast(orderLabel(o) + ' linked to ' + (f ? f.name : 'the folder') + '. Mail documents for it go there from now on.');
+    } catch (e) { toast('Not linked: ' + conflictText(e)); }
+  }
+
+  // Removes only the order's link to its folder (wrong folder, or to link another): the folder and its files stay in Drive.
+  // The old link stays in the Change log and the order's tracking, so it can be linked again.
+  async function unlinkFolder(id) {
+    var o = S.ordersById[id];
+    if (!o || !o.folder) return;
+    var ff = S.folderFiles[id], name = ff && ff.name ? ff.name : 'its Drive folder';
+    if (!window.confirm('Remove the link between ' + orderLabel(o) + ' and ' + name + '?\n\nThe folder and its files stay in Google Drive; only the link is removed. You can link a folder again afterwards.')) return;
+    var before = JSON.parse(JSON.stringify(o));
+    var patch = { folder: '', log: (o.log || []).concat(['Drive folder link removed (' + (ff && ff.name ? ff.name + ', ' : '') + driveFolderUrl(o.folder) + ')']) };
+    try {
+      await API.updateOrder(id, patch, before);
+      Object.assign(o, patch); delete S.folderFiles[id]; renderOrders();
+      toast(orderLabel(o) + ': folder link removed. Nothing was deleted in Drive.');
+    } catch (e) { toast('Link not removed: ' + conflictText(e)); }
+  }
+
+  // Products and rules: each China supplier's folder in Direct imports (her order folders are inside it)
+  function folderId(v) {
+    v = String(v || '').trim();
+    var m = /\/folders\/([A-Za-z0-9_-]{10,})/.exec(v) || /[?&]id=([A-Za-z0-9_-]{10,})/.exec(v) || /^([A-Za-z0-9_-]{10,})$/.exec(v);
+    return m ? m[1] : '';
+  }
+  function folderSettingsHTML() {
+    var sugg = (window.REORDER_CONFIG || {}).driveFolders || {};
+    var china = S.data.suppliers.filter(function (s) { return s.origin === 'China'; });
+    return '<section class="panel"><h2>Order folders in Google Drive</h2>' +
+      '<p>Each supplier\'s folder in Direct imports. The folders you make inside it for each order are offered on New order and Link folder; the PI, PL and mail documents of an order go into its folder. ' +
+        'The site only adds files: it never makes, renames, moves or deletes a folder or file.' + (API.writes ? '' : ' (Needs the live sheet: on sample data this is kept in this browser.)') + '</p>' +
+      '<div class="table-wrap"><table class="table"><thead><tr><th>Supplier</th><th>Folder link or id</th><th></th></tr></thead><tbody>' +
+      china.map(function (s) {
+        var saved = supplierFolder(s.id), v = saved || sugg[s.id] || '', nm = S.folderNames[s.id];
+        return '<tr><td>' + esc(s.name) + '</td><td><input type="text" style="width:100%;min-width:260px" id="fs-' + esc(s.id) + '" value="' + esc(v) + '" placeholder="https://drive.google.com/drive/folders/…">' +
+          '<span class="sub">' + (saved ? 'Saved' + (nm ? ': ' + esc(nm) : '') + ' · <a href="' + esc(driveFolderUrl(saved)) + '" target="_blank" rel="noopener">open</a>' : v ? 'Suggested, not saved yet' : 'Not set') + '</span></td>' +
+          '<td><button type="button" class="btn small' + (saved ? '' : ' primary') + '" data-act="folder-setting" data-sup="' + esc(s.id) + '">Save</button></td></tr>';
+      }).join('') + '</tbody></table></div></section>';
+  }
+  async function saveFolderSetting(supId, el) {
+    var input = document.getElementById('fs-' + supId), id = folderId(input && input.value);
+    if (!id) { toast('Paste the folder\'s link from Google Drive (or its id).'); return; }
+    try {
+      var out = await API.setSetting('folder:' + supId, id);
+      S.data.deskSettings = S.data.deskSettings || {}; S.data.deskSettings['folder:' + supId] = id;
+      if (out && out.name) S.folderNames[supId] = out.name;
+      delete S.folderLists[supId];
+      renderSettings();
+      toast(firstName(S.suppliersById[supId]) + '\'s order folders: ' + (out && out.name ? out.name : id) + (API.writes ? ', saved to the sheet.' : '.'));
+    } catch (e) { toast('Not saved: ' + conflictText(e)); }
   }
 
   // ---------- Update PI / PL: the supplier's .xlsx gives the PI number and the products ----------
@@ -895,6 +1124,14 @@
           : '<label class="check"><input type="checkbox" id="pu-useno" checked> Change the PI number from <b>' + esc(hasNumber(o.ref) ? o.ref : 'none') + '</b> to <b>' + esc(up.number) +
             '</b> (mails with the old number still file under this order)</label>';
       }
+      if (up.kind === 'pi' && up.piTotal != null) {
+        var adv = o.advanceUsd;
+        html += '<label class="field">PI total, USD' + (o.piTotal != null ? ' (on file: $' + fmtUsd(o.piTotal) + ')' : '') +
+          '<input type="number" min="0" step="0.01" id="pu-total" value="' + esc(up.piTotal) + '"></label>' +
+          (adv ? '<p class="note-line">The advance of $' + fmtUsd(adv) + (o.advanceOn ? ' paid on ' + E.fmtDate(o.advanceOn) : '') +
+            ' stays as it is; the 2nd request letter asks for the new total less that advance (about $' + fmtUsd(Math.max(0, up.piTotal - adv)) + ').</p>'
+            : '<p class="note-line">No advance is recorded yet, so the 1st request letter will use this total.</p>');
+      }
       if (up.kind === 'pl') html += '<label class="check"><input type="checkbox" id="pu-useqty"' + (changed ? ' checked' : '') + '> Also update the quantities from the packing list</label>' +
         '<p class="note-line">The packing list will be marked received.</p>';
       html += '<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th class="r">On order now</th><th class="r">In this file</th><th class="r">Change</th></tr></thead><tbody>' +
@@ -906,6 +1143,8 @@
         (up.unmatched.length ? '<p class="note-line warn">Not on the site, so not counted: ' + esc(up.unmatched.join(', ')) + '</p>' : '') +
         '<p class="note-line">' + (changed ? changed + ' product' + (changed > 1 ? 's' : '') + ' change. Products on file but not in this file are set to 0.' : 'Quantities are the same as on file.') + '</p>';
     }
+    if (up.lines && API.writes && o.folder) html += '<label class="check"><input type="checkbox" id="pu-drive" checked> Add this file to the order\'s folder in Google Drive (if it isn\'t there already)</label>';
+    else if (up.lines && API.writes) html += '<p class="note-line">This order has no Google Drive folder linked yet (Link folder on the order), so the file is not saved there.</p>';
     html += '<p class="error" id="pu-err" role="alert"></p><div class="order-actions">' +
       (up.lines ? '<button type="button" class="btn primary" data-act="pi-save" data-id="' + o.id + '">Save to the order</button>' : '') +
       '<button type="button" class="btn quiet" data-act="pi-cancel">Cancel</button></div></div>';
@@ -943,6 +1182,7 @@
     try {
       if (!window.JSZip) await new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = 'vendor/jszip.min.js'; s.onload = ok; s.onerror = bad; document.head.appendChild(s); });
       var rows = await window.XlsxFill.read(await file.arrayBuffer());
+      var facts = window.NewOrder ? window.NewOrder.facts(rows, o.supplier) : {};
       var low = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase(); };
       var hi = -1, cA = -1, cQ = -1, cI = -1;
       for (var i = 0; i < Math.min(rows.length, 30) && hi < 0; i++) {
@@ -953,9 +1193,10 @@
       if (hi < 0) {
         // no ASIN column: Sarah's and May's files. Read them by their own layout (js/catalogue.js)
         var byLayout = catalogueLines(rows, (S.data.catalogue || {})[o.supplier]);
+        if (!byLayout && window.NewOrder) byLayout = window.NewOrder.orderLinesOf(rows, o.supplier);   // read by its header row
         if (!byLayout) throw new Error('No header row with "ASIN" and a quantity column (like "Total QTY") in the first sheet, and it isn\'t in ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout either.');
         if (!byLayout.lines.length) throw new Error('It is ' + firstName(S.suppliersById[o.supplier]) + '\'s PI layout, but no line on the site has a quantity in it.');
-        S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: byLayout.number, lines: byLayout.lines, unmatched: byLayout.unmatched };
+        S.piUpload = { orderId: id, kind: kind, fileName: file.name, file: file, number: byLayout.number, lines: byLayout.lines, unmatched: byLayout.unmatched, piTotal: facts.total };
         renderOrders();
         return;
       }
@@ -983,7 +1224,7 @@
         lines.push({ productId: pid, qty: Math.round(qty / pieces), fileQty: qty });
       }
       if (!lines.length) throw new Error('Found the header row but no products with a quantity under it.');
-      S.piUpload = { orderId: id, kind: kind, fileName: file.name, number: number, lines: lines, unmatched: unmatched };
+      S.piUpload = { orderId: id, kind: kind, fileName: file.name, file: file, number: number, lines: lines, unmatched: unmatched, piTotal: facts.total };
     } catch (e) {
       S.piUpload = { orderId: id, kind: kind, fileName: file.name, error: 'Could not read ' + file.name + ': ' + e.message };
     }
@@ -1008,7 +1249,10 @@
       o.ref = up.number;
     }
     if (up.kind === 'pl') { patch.docs = Object.assign({}, o.docs); patch.docs.pl = true; }
-    patch.log = (o.log || []).concat([(up.kind === 'pl' ? 'Packing list' : 'PI') + ' updated from ' + up.fileName + (useQty ? ' (' + up.lines.length + ' products)' : '')]);
+    var totalEl = document.getElementById('pu-total'), newTotal = totalEl && totalEl.value !== '' ? Math.round(Number(totalEl.value) * 100) / 100 : null;
+    if (newTotal != null && isFinite(newTotal) && newTotal !== o.piTotal) patch.piTotal = newTotal;
+    patch.log = (o.log || []).concat([(up.kind === 'pl' ? 'Packing list' : 'PI') + ' updated from ' + up.fileName + (useQty ? ' (' + up.lines.length + ' products)' : '') +
+      (patch.piTotal != null ? ', PI total $' + fmtUsd(patch.piTotal) + (o.piTotal != null ? ' (was $' + fmtUsd(o.piTotal) + ')' : '') + (o.advanceUsd ? ' after the advance was paid' : '') : '')]);
     try {
       await API.updateOrder(id, patch, before);
       if (patch.lines) patch.lines.forEach(function (l) {
@@ -1017,9 +1261,20 @@
       });
       if (patch.earlierRefs) o.earlierRefs = patch.earlierRefs;
       if (patch.docs) o.docs = patch.docs;
+      if (patch.piTotal != null) o.piTotal = patch.piTotal;
       o.log = patch.log;
+      var drive = document.getElementById('pu-drive'), driveNote = '';
+      if (drive && drive.checked && up.file && o.folder) {
+        try {
+          var data = await new Promise(function (ok, bad) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result).split(',')[1] || ''); }; fr.onerror = bad; fr.readAsDataURL(up.file); });
+          var saved = await API.saveToFolder({ folderId: o.folder, orderId: o.id, fileName: up.fileName, data: data, from: 'website',
+            mimeType: up.file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          driveNote = saved && saved.skipped ? ' The file was already in the order\'s folder.' : ' Added to the order\'s folder in Google Drive.';
+          delete S.folderFiles[o.id];
+        } catch (e) { driveNote = ' NOT added to the order\'s folder: ' + e.message; }
+      }
       S.piUpload = null; recompute(); render();
-      toast(orderLabel(o) + ' updated from ' + up.fileName + (patch.ref ? '. PI number is now ' + patch.ref : '') + (API.writes ? '. Written to the sheet.' : ''));
+      toast(orderLabel(o) + ' updated from ' + up.fileName + (patch.ref ? '. PI number is now ' + patch.ref : '') + (API.writes ? '. Written to the sheet.' : '') + driveNote);
     } catch (e) { o.ref = before.ref; if (err) err.textContent = 'Not saved: ' + conflictText(e); }
   }
 
@@ -1076,6 +1331,11 @@
     var desc = document.getElementById('of-desc').value.trim();
     if (comp !== (o.completion || '')) patch.completion = comp;
     if (bal !== (o.balanceDue || '')) patch.balanceDue = bal;
+    var numVal = function (elId) { var el = document.getElementById(elId); return el && el.value !== '' ? Math.round(Number(el.value) * 100) / 100 : null; };
+    var pt = numVal('of-pitotal'), av = numVal('of-adv'), avOn = (document.getElementById('of-advon') || {}).value;
+    if (pt != null && pt !== o.piTotal) patch.piTotal = pt;
+    if (av != null && av !== o.advanceUsd) patch.advanceUsd = av;
+    if (avOn && avOn !== (o.advanceOn || '')) patch.advanceOn = avOn;
     if (desc) patch.log = (o.log || []).concat([desc]);
     var before = JSON.parse(JSON.stringify(o));
     Object.assign(o, patch);
@@ -1696,10 +1956,12 @@
         return '<tr><td>' + esc(s.name) + (s.note ? '<span class="warn">' + esc(s.note) + '</span>' : '') + '</td>' +
           '<td><select data-sup="' + s.id + '" data-k="origin"><option' + (s.origin === 'China' ? ' selected' : '') + '>China</option><option' + (s.origin === 'India' ? ' selected' : '') + '>India</option></select></td>' +
           '<td><input type="number" min="0.5" step="0.5" data-sup="' + s.id + '" data-k="leadMonths" value="' + s.leadMonths + '"></td>' +
-          '<td><input type="number" min="0.5" step="0.1" data-sup="' + s.id + '" data-k="targetMonths" value="' + s.targetMonths + '"></td>' +
+          '<td><input type="number" min="0.5" step="0.1" data-sup="' + s.id + '" data-k="targetMonths" value="' + s.targetMonths + '">' + ownTargetsNote(s) + '</td>' +
           '<td><input type="email" data-sup="' + s.id + '" data-k="email" value="' + esc(s.email || '') + '" placeholder="name@supplier.com"></td></tr>';
       }).join('') + '</tbody></table></div></section>' +
 
+      folderSettingsHTML() +
+      (window.NewOrder ? window.NewOrder.addProductHTML() : '') +
       '<section class="panel"><h2>Products</h2><p>Leave a box empty to use the supplier\'s setting. Use "Demand change" for a temporary rise or fall, such as bed rails +20% until 31 Jan.</p>' +
       '<label class="field search" style="margin-bottom:10px"><span class="sr-only">Find a product</span><input type="search" id="product-search" placeholder="Find a product" value="' + esc(S.productSearch) + '"></label>' +
       '<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th>Supplier</th><th>Your estimate a month</th><th>Pack multiple</th><th>Minimum</th><th>Target (months)</th><th>Demand change (%)</th><th>Until</th><th>Active</th></tr></thead><tbody>' +
@@ -1732,6 +1994,28 @@
         '<button type="button" class="btn primary" data-act="save-settings">Save changes</button></div>';
   }
 
+  // A product's own target wins over its supplier's, so say so next to the supplier's target
+  function ownTargetsNote(s) {
+    var own = S.data.products.filter(function (p) { return p.supplier === s.id && p.targetMonths; });
+    if (!own.length) return '';
+    return '<span class="sub own-targets" data-own="' + s.id + '">' + own.length + ' product' + (own.length > 1 ? 's use their' : ' uses its') +
+      ' own target (Products, below), so this one doesn\'t apply to ' + (own.length > 1 ? 'them' : 'it') + '. ' +
+      '<button type="button" class="btn quiet small" data-act="use-sup-target" data-sup="' + s.id + '">Use ' + s.targetMonths + ' for all</button></span>';
+  }
+
+  // empties the product targets of one supplier on screen; Save changes stores it
+  function useSupplierTarget(sid) {
+    var n = 0;
+    S.data.products.forEach(function (p) {
+      if (p.supplier !== sid) return;
+      var i = $main.querySelector('input[data-prod="' + p.id + '"][data-k="targetMonths"]');
+      if (i && i.value) { i.value = ''; i.classList.add('changed'); n++; }
+    });
+    var note = $main.querySelector('[data-own="' + sid + '"]');
+    if (note) note.textContent = n + ' product target' + (n === 1 ? '' : 's') + ' cleared. Press Save changes.';
+    toast('Cleared ' + n + ' product target' + (n === 1 ? '' : 's') + ' for ' + firstName(S.suppliersById[sid]) + '. Press Save changes.');
+  }
+
   function num(v) { if (v === '' || v == null) return null; var n = Number(v); return isFinite(n) ? n : null; }
 
   async function saveSettings() {
@@ -1761,6 +2045,11 @@
     if (bad) { S.settingsError = 'Every rule, lead time and target needs a number above 0.'; renderSettings(); return; }
     S.settingsError = '';
     recompute(); updateCounts();
+    // the "N products use their own target" notes follow what was just saved
+    $main.querySelectorAll('input[data-sup][data-k="targetMonths"]').forEach(function (i) {
+      var old = i.parentNode.querySelector('.own-targets'); if (old) old.remove();
+      i.insertAdjacentHTML('afterend', ownTargetsNote(S.suppliersById[i.dataset.sup]));
+    });
     try {
       await API.saveSettings({ rules: R, suppliers: S.data.suppliers, products: S.data.products });
       toast('Changes saved. The order list now uses them.');
@@ -1821,8 +2110,9 @@
         (navigator.clipboard ? navigator.clipboard.writeText(payText()) : Promise.reject(new Error('blocked')))
           .then(function () { toast('Copied'); }, function () { toast('Copy is blocked here. Select the text and copy it.'); });
         break;
-      case 'pay-go':   // the link opens the bank form itself (and SmartFill reads its data first); just close the dialog
-        payUpdate('go');
+      case 'pay-go':   // the link opens the bank form itself (and SmartFill reads its data first); record the advance, close the dialog
+        var po = payUpdate('go'), pbox = $dialog.querySelector('.pay-form');
+        if (po && pbox) recordPay(pbox.dataset.order, po);
         setTimeout(function () { $dialog.close(); }, 300);
         break;
       case 'edit-order': S.editingOrder = id; renderOrders(); break;
@@ -1839,6 +2129,13 @@
       case 'reply-cancel': S.replyOpen = null; renderMail(); break;
       case 'reply-send': busy(el, sendReply(id)); break;
       case 'pi-new-order': busy(el, newOrderFromPi(id)); break;
+      case 'folder-files': loadFolderFiles(id); break;
+      case 'to-column': busy(el, moveToColumn(id)); break;
+      case 'folder-link': S.linkingFolder = id; var lo = S.ordersById[id]; if (lo && !S.folderLists[lo.supplier]) loadFolderList(lo.supplier); else renderOrders(); break;
+      case 'folder-link-cancel': S.linkingFolder = null; renderOrders(); break;
+      case 'folder-link-save': busy(el, linkFolder(id)); break;
+      case 'folder-unlink': busy(el, unlinkFolder(id)); break;
+      case 'folder-setting': busy(el, saveFolderSetting(el.dataset.sup, el)); break;
       case 'pi-open': S.piUpload = { orderId: id, kind: 'pi' }; S.editingOrder = null; renderOrders(); break;
       case 'pi-cancel': S.piUpload = null; renderOrders(); break;
       case 'pi-save': busy(el, savePiFile(id)); break;
@@ -1848,6 +2145,7 @@
       case 'mail-done': busy(el, markMailDone(id)); break;
       case 'link-mail': busy(el, linkMail(id)); break;
       case 'save-settings': saveSettings(); break;
+      case 'use-sup-target': useSupplierTarget(sid); break;
       case 'read-sheet': readSheet(true); break;
       case 'reset-sample':
         API.resetSample().then(function () { location.reload(); }); break;

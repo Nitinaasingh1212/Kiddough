@@ -121,6 +121,17 @@
 
     const text = buildFieldMetadataText(field);
 
+    // HDFC 11.1 "Criteria for Esign" only picks how the form will be signed (Aadhaar-linked mobile or wet signature):
+    // choosing it signs nothing, and the signing itself stays with the signatory.
+    if (field.type === FIELD_TYPES.RADIO && /^\s*criteria\s*for\s*e[\s-]*sign\s*\*?\s*$/i.test(String(field.label || ''))) {
+      return {
+        safety: SAFETY.CONFIRM_REQUIRED,
+        reason: 'Choosing the e-sign method signs nothing; the signatory still signs on the bank form',
+        category: 'E-Signature method choice',
+        safeForAutofill: true
+      };
+    }
+
     for (const rule of EXCLUDED_PATTERNS) {
       if (rule.regex.test(text)) {
         return {

@@ -67,6 +67,11 @@
       if (d.completion) o.completion = d.completion;
       if (d.balanceDue) o.balanceDue = d.balanceDue;
       if (d.earlierRefs && d.earlierRefs.length) o.earlierRefs = d.earlierRefs;
+      if (d.folder) o.folder = d.folder;                 // its folder in Google Drive
+      if (d.piDate) o.piDate = d.piDate;
+      if (d.piTotal != null) o.piTotal = d.piTotal;      // the PI's own total, for the request letters
+      if (d.advanceUsd != null) o.advanceUsd = d.advanceUsd;
+      if (d.advanceOn) o.advanceOn = d.advanceOn;
       o.inSheet = { by: d.updatedBy, on: d.updatedOn };
       if (d.slot != null) {
         var c = cols[sup.id] = (cols[sup.id] || [null, null, null, null]).map(function (x) { return x === d.id ? null : x; });
@@ -119,17 +124,43 @@
     var amazon = {}, snapshot = null;
     (feed.amazon || []).forEach(function (r) {
       var a = String(r[1] || '').trim();
-      if (a && !amazon[a]) amazon[a] = { t30: num(r[2]) || 0, t90: num(r[3]) || 0 };
+      if (a && !amazon[a]) amazon[a] = { t30: num(r[2]) || 0, t90: num(r[3]) || 0, t7: num(r[4]), t60: num(r[5]) };
       var d = isoDate(r[0]); if (d && (!snapshot || d > snapshot)) snapshot = d;
     });
     var openSale = {};
     (feed.openSale || []).forEach(function (r) { var k = norm(r[0]); if (k && !openSale[k]) openSale[k] = { sep: num(r[1]), now: num(r[2]) }; });
+    // month by month from the "Daily Open Sale" tab (newer Code.gs only)
+    var osm = feed.openSaleMonths, openMonths = {};
+    if (osm && Array.isArray(osm.rows)) osm.rows.forEach(function (r) {
+      var k = norm(r[0]);
+      if (k && !openMonths[k]) openMonths[k] = osm.months.map(function (m, i) { return { month: m, qty: num((r[1] || [])[i]) || 0, days: osm.days[i] }; });
+    });
+
+    // products added on the website (Desk products tab), so they are on the list like the ones in js/data.js
+    (feed.deskProducts || []).forEach(function (r) {
+      var id = String(r.id || '').trim();
+      if (!id || data.products.some(function (x) { return x.id === id; })) return;
+      if (!data.suppliers.some(function (s) { return s.id === r.supplierId; })) return;
+      data.products.push(root.ReorderNewProduct({ productId: id, supplierId: r.supplierId, name: r.name, asin: r.asin,
+        cartonQty: r.cartonQty, roundTo: r.roundTo, priceUsd: r.priceUsd, minQty: r.minQty }));
+    });
 
     var cols = orderSlots(data, feed);
     var found = sheetOrders(data, feed, cols);
     if (found.length) report.foundOrders = found;
     var archived = {};
     (feed.archived || []).forEach(function (id) { archived[id] = true; });
+    // orders with no order column (all four were in use): their quantities from Desk order lines, the newest row of each item
+    var inColumn = {};
+    Object.keys(cols).forEach(function (k) { (cols[k] || []).forEach(function (id) { if (id) inColumn[id] = true; }); });
+    var deskQty = {};
+    (feed.deskLines || []).forEach(function (r) {
+      var id = String(r.orderId || '').trim();
+      if (!id || inColumn[id] || archived[id]) return;
+      (deskQty[norm(r.item)] = deskQty[norm(r.item)] || {})[id] = Math.round(num(r.qty) || 0);
+    });
+    data.deskLineOrders = {};
+    Object.keys(deskQty).forEach(function (k) { Object.keys(deskQty[k]).forEach(function (id) { data.deskLineOrders[id] = true; }); });
     var known = {};
     data.products.forEach(function (p) {
       var r = plan[norm(p.name)];
@@ -153,12 +184,23 @@
         return !archived[l.order] && inSheet.indexOf(l.order) < 0 && (map.indexOf(l.order) < 0 || l.desk);
       });
       p.onOrder = fromSheet.concat(kept);
+      var dq = deskQty[norm(p.name)];
+      if (dq) {
+        p.onOrder = p.onOrder.filter(function (l) { return !(l.order in dq); });
+        Object.keys(dq).forEach(function (id) { if (dq[id] > 0) p.onOrder.push({ order: id, qty: dq[id], desk: true }); });
+      }
       var f = p.asin ? amazon[p.asin] : null;
       p.amazon30 = f ? f.t30 : num(c[7]);
       p.other30 = (p.asin || p.code) ? num(c[8]) : null;
       p.trend = f ? { amazonT30: f.t30, amazonT90: f.t90 } : null;
       var o = openSale[norm(p.asin || p.code || '')];
       p.otherTrend = o ? { sep: o.sep, nov: o.now == null ? null : Math.round(o.now * 10) / 10 } : null;
+      // for "Sale history" under the line: what the Amazon report and the Daily Open Sale tab hold
+      p.saleHistory = {
+        amazon: f ? { t7: f.t7, t30: f.t30, t60: f.t60, t90: f.t90 } : null,
+        open: openMonths[norm(p.asin || p.code || '')] || null,
+        other30: p.other30
+      };
     });
 
     // rows that belong to a known supplier but aren't in the product list yet
@@ -193,6 +235,7 @@
     }
 
     // Build order: the catalogue from js/catalogue.js, with the sheet's "Supplier catalogue" tab winning where it has a row
+    // (New order writes a PI's carton sizes, CBM and prices there).
     data.catalogue = JSON.parse(JSON.stringify(root.SUPPLIER_CATALOGUE || {}));
     (feed.catalogue || []).forEach(function (r) {
       var c = data.catalogue[r.supplier];
@@ -203,6 +246,12 @@
       ['perCarton', 'piecesPerUnit', 'cbm', 'nw', 'gw', 'price'].forEach(function (k) { if (r[k] !== '' && r[k] != null && isFinite(Number(r[k]))) x[k] = Number(r[k]); });
       if (x.productId) { var p = data.products.filter(function (q) { return q.id === x.productId; })[0]; if (p) x.productName = p.name; }
     });
+    Object.keys(data.catalogue).forEach(function (k) {
+      var c = data.catalogue[k];
+      c.rows.sort(function (a, b) { return a.row - b.row; });   // lines from row 900 on: products added from a PI, not in her template file
+    });
+    data.deskSettings = feed.deskSettings || data.deskSettings || {};   // shared: each supplier's order folder in Google Drive
+    data.orderFiles = Array.isArray(feed.orderFiles) ? feed.orderFiles : (data.orderFiles || []);
     data.mailSync = feed.mailSync || null;   // "Check mail now": the request waiting for the mail computer, if any
     if (Array.isArray(feed.builds)) data.builds = feed.builds;
     if (Array.isArray(feed.replies)) data.replies = feed.replies;
@@ -241,8 +290,9 @@
     }
     if (!feed.ok) throw new Error(feed.error || 'The sheet feed reported a problem.');
     // signature of what the website uses (readAt changes on every read)
-    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.deskOrders || [], feed.archived || [],
+    feed._sig = JSON.stringify([feed.planning, feed.sales, feed.amazon, feed.openSale, feed.openSaleMonths || null, feed.deskOrders || [], feed.archived || [],
       feed.mails || [], feed.mailsSyncedAt || '', feed.replies || [], feed.catalogue || [], feed.builds || [],
+      feed.deskProducts || [], feed.deskSettings || {}, feed.orderFiles || [],
       // not watchSeenMs: it changes every minute and would redraw the screen each time
       feed.mailSync ? [feed.mailSync.pending, feed.mailSync.request] : null]);
     return feed;

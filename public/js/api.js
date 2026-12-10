@@ -37,14 +37,51 @@
     return res.status === 204 ? null : res.json();
   }
 
+  // Only these fields are settings (Products and rules page). Saved copies of stock, sales or on-order numbers
+  // would go stale, so they are never stored or read back.
+  var SUPPLIER_KEYS = ['origin', 'leadMonths', 'targetMonths', 'email'];
+  var PRODUCT_KEYS = ['manualMonthly', 'roundTo', 'minQty', 'targetMonths', 'override', 'active'];
+  function pick(x, keys) {
+    var o = {};
+    keys.forEach(function (k) { if (x && Object.prototype.hasOwnProperty.call(x, k)) o[k] = x[k]; });
+    return o;
+  }
+
+  // Settings saved in this browser before 8 Dec 2026: China suppliers move to a 4.4-month target, and their
+  // products drop their own targets so the supplier's target applies (they were why a supplier change did nothing).
+  var SETTINGS_VERSION = 2;
+  function migrateStore(s, d) {
+    if (s.settingsVersion === SETTINGS_VERSION || !(s.suppliers || s.products)) return;
+    var china = {};
+    d.suppliers.forEach(function (x) { var o = (s.suppliers && s.suppliers[x.id] && s.suppliers[x.id].origin) || x.origin; if (o === 'China') china[x.id] = true; });
+    if (s.suppliers) Object.keys(s.suppliers).forEach(function (id) { if (china[id]) s.suppliers[id].targetMonths = 4.4; });
+    if (s.products) Object.keys(s.products).forEach(function (id) {
+      var p = s.products[id], base = d.products.filter(function (x) { return x.id === id; })[0];
+      if (p && china[(base && base.supplier) || p.supplier]) p.targetMonths = null;
+    });
+    s.settingsVersion = SETTINGS_VERSION;
+    writeStore(s);
+  }
+
+  // a product added on Products and rules, as js/data.js has them
+  function newProductRecord(p) {
+    var n = function (v) { var x = Number(v); return v === '' || v == null || !isFinite(x) ? null : x; };
+    return { id: p.productId, supplier: p.supplierId, name: String(p.name).trim(), asin: p.asin || null, code: null,
+      manualMonthly: n(p.monthly), roundTo: n(p.roundTo) || n(p.cartonQty), cartonQty: n(p.cartonQty), priceUsd: n(p.priceUsd), minQty: n(p.minQty),
+      targetMonths: null, override: null, active: true, lucknow: 0, amazon: 0, amazon30: 0, other30: 0, onOrder: [], addedOnDesk: true };
+  }
+  root.ReorderNewProduct = newProductRecord;
+
   // ---- sample mode ----
   var mock = {
     load: function () {
       var d = clone(root.SAMPLE_DATA);
       var s = readStore();
+      migrateStore(s, d);
       if (s.rules) d.rules = s.rules;
-      if (s.suppliers) d.suppliers = d.suppliers.map(function (x) { return Object.assign(x, s.suppliers[x.id] || {}); });
-      if (s.products) d.products = d.products.map(function (x) { return Object.assign(x, s.products[x.id] || {}); });
+      if (s.newProducts) d.products = d.products.concat(s.newProducts.filter(function (np) { return !d.products.some(function (x) { return x.id === np.id; }); }));
+      if (s.suppliers) d.suppliers = d.suppliers.map(function (x) { return Object.assign(x, pick(s.suppliers[x.id], SUPPLIER_KEYS)); });
+      if (s.products) d.products = d.products.map(function (x) { return Object.assign(x, pick(s.products[x.id], PRODUCT_KEYS)); });
       if (s.newOrders) d.orders = d.orders.concat(s.newOrders);
       if (s.orders) d.orders = d.orders.map(function (x) { return Object.assign(x, s.orders[x.id] || {}); });
       if (s.orderLines) Object.keys(s.orderLines).forEach(function (oid) {
@@ -58,6 +95,9 @@
       d.mailState = s.mailState || {};
       d.drafts = s.drafts || [];
       d.catalogue = clone(root.SUPPLIER_CATALOGUE || {});
+      if (s.catalogue) Object.keys(s.catalogue).forEach(function (k) { if (d.catalogue[k]) d.catalogue[k].rows = s.catalogue[k]; });
+      d.deskSettings = s.deskSettings || {};
+      d.orderFiles = [];
       d.builds = s.builds || [];
       d.replies = [];
       return wait(d);
@@ -101,11 +141,33 @@
       writeStore(s); return wait({ ok: true });
     },
     queueReply: function () { return Promise.reject(new Error('Replies need the live sheet and the mail pipeline.')); },
+    // p: { productId, supplierId, supplier, name, asin, monthly, cartonQty, roundTo, priceUsd, minQty }
+    addProduct: function (p) {
+      var s = readStore();
+      s.newProducts = (s.newProducts || []).filter(function (x) { return x.id !== p.productId; }).concat([newProductRecord(p)]);
+      writeStore(s); return wait({ ok: true });
+    },
+    // rows: the supplier's catalogue lines; replaceAll: these are all of them now (a new PI is her template)
+    setCatalogue: function (supplier, rows) {
+      var s = readStore(); s.catalogue = s.catalogue || {};
+      var cur = s.catalogue[supplier] || clone(((root.SUPPLIER_CATALOGUE || {})[supplier] || {}).rows || []);
+      rows.forEach(function (x) { cur = cur.filter(function (y) { return y.row !== x.row; }).concat([x]); });
+      s.catalogue[supplier] = cur.sort(function (a, b) { return a.row - b.row; });
+      writeStore(s); return wait({ ok: true });
+    },
+    driveRead: function () { return Promise.reject(new Error('Google Drive needs the live sheet (the site through the Worker).')); },
+    saveToFolder: function () { return Promise.reject(new Error('Google Drive needs the live sheet (the site through the Worker).')); },
+    // shared settings (supplier folders): in this browser on sample data
+    setSetting: function (key, value) {
+      var s = readStore(); s.deskSettings = s.deskSettings || {}; s.deskSettings[key] = value; writeStore(s);
+      return wait({ ok: true, key: key, value: value, name: '' });
+    },
     saveSettings: function (payload) {
       var s = readStore();
       s.rules = payload.rules;
-      s.suppliers = {}; payload.suppliers.forEach(function (x) { s.suppliers[x.id] = x; });
-      s.products = {}; payload.products.forEach(function (x) { s.products[x.id] = x; });
+      s.suppliers = {}; payload.suppliers.forEach(function (x) { s.suppliers[x.id] = pick(x, SUPPLIER_KEYS); });
+      s.products = {}; payload.products.forEach(function (x) { s.products[x.id] = Object.assign({ supplier: x.supplier }, pick(x, PRODUCT_KEYS)); });
+      s.settingsVersion = SETTINGS_VERSION;
       writeStore(s); return wait({ ok: true });
     },
     upload: function (sourceId, file) {
@@ -197,6 +259,8 @@
     });
     if (patch.log) patch.log.slice((before.log || []).length).forEach(function (t) { parts.push(t); });
     if (patch.lines) parts.push('PI quantities updated for ' + patch.lines.length + ' products');
+    if (patch.piTotal != null && patch.piTotal !== before.piTotal) parts.push('PI total $' + patch.piTotal);
+    if (patch.advanceUsd != null && patch.advanceUsd !== before.advanceUsd) parts.push('Advance paid $' + patch.advanceUsd + (patch.advanceOn ? ' on ' + root.ReorderEngine.fmtDate(patch.advanceOn) : ''));
     return parts.join('. ');
   }
 
@@ -225,7 +289,7 @@
       var line = describe(o, patch, before);
       var fields = {};
       if ('stage' in patch) fields.stage = stageName(o, patch.stage);
-      ['eta', 'pending', 'docs', 'log', 'completion', 'balanceDue', 'earlierRefs'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
+      ['eta', 'pending', 'docs', 'log', 'completion', 'balanceDue', 'earlierRefs', 'folder', 'piDate', 'piTotal', 'advanceUsd', 'advanceOn'].forEach(function (k) { if (k in patch) fields[k] = patch[k]; });
       var payload = Object.assign(orderCtx(o), { fields: fields, line: line });
       if (patch.lines) {
         payload.lines = patch.lines.map(function (l) {
@@ -236,19 +300,51 @@
     },
     createOrder: async function (order, lines) {
       if (!WRITES) return mock.createOrder(order, lines);
-      var slot = freeSlot(order);
-      if (slot == null) {
-        throw new Error('All four order columns for ' + supplierOf(order).name + ' are in use. Mark one of those orders arrived first.');
-      }
+      // no free order column (all four in use): the order is made, its quantities kept in Desk order lines
+      var slot = freeSlot(order), E = root.ReorderEngine;
+      var money = function (v) { return '$' + (Math.round(v * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+      var what = ['PI ' + (order.ref || '') + (order.piDate ? ' of ' + E.fmtDate(order.piDate) : '') + ' received',
+        lines.length ? lines.length + ' products' : '', order.piTotal ? 'total ' + money(order.piTotal) : '',
+        order.eta ? 'expected in Lucknow ' + E.fmtDate(order.eta) : ''].filter(Boolean).join(', ');
       return sheetWrite('newOrder', Object.assign(orderCtx(order), {
         slot: slot,
         stage: stageName(order, order.stage || 0), eta: order.eta, pending: order.pending, docs: order.docs, log: order.log,
+        folder: order.folder || '', piDate: order.piDate || '', piTotal: order.piTotal != null ? order.piTotal : '',
         lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }),
-        trackingLine: 'PI received' + (lines.length ? ', ' + lines.length + ' products' : '') + '. Order added from the website'
+        trackingLine: what + '. Order added from the website'
       }));
+    },
+    // the order column a new order would get, or null when all four are in use
+    freeSlotFor: function (order) { return WRITES ? freeSlot(order) : 0; },
+    // an order kept in Desk order lines moves into a free order column
+    moveToColumn: function (order, lines) {
+      if (!WRITES) return Promise.reject(new Error('Order columns need the live sheet.'));
+      var slot = freeSlot(order);
+      if (slot == null) return Promise.reject(new Error('All four order columns for ' + supplierOf(order).name + ' are still in use.'));
+      return sheetWrite('moveToColumn', Object.assign(orderCtx(order), { slot: slot,
+        lines: lines.map(function (l) { return { item: itemName(l.productId), qty: l.qty }; }) }));
     },
     // Build order drafts: into the PO builds tab
     saveBuild: function (b) { return WRITES ? sheetWrite('saveBuild', b) : mock.saveBuild(b); },
+    // a new row in Final Manage Inventory (and its sales copy) plus a Desk products row
+    addProduct: function (p) { return WRITES ? sheetWrite('addProduct', p) : mock.addProduct(p); },
+    // the Supplier catalogue tab: the lines Build order works from (carton size, CBM, price)
+    // her lines are replaced by row number; rows the tab doesn't have yet are added. No row is removed.
+    setCatalogue: function (supplier, rows) {
+      if (!WRITES) return mock.setCatalogue(supplier, rows);
+      return sheetWrite('setCatalogue', { supplier: supplier, rows: rows, replace: true });
+    },
+    // Google Drive, read only: what = 'folder' (its name), 'folders' (order folders in a supplier folder), 'files' (in an order folder)
+    driveRead: async function (what, id) {
+      if (!WRITES) return mock.driveRead(what, id);
+      var res = await fetch(CFG.apiBase + '/drive?what=' + encodeURIComponent(what) + '&id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' });
+      var out; try { out = await res.json(); } catch (e) { throw new Error('The Worker answered ' + res.status + ' without data.'); }
+      if (!out.ok) throw new Error(out.error || 'Could not read Google Drive.');
+      return out;
+    },
+    // f: { folderId, orderId, fileName, data (base64), mimeType, from }. Added only if the folder doesn't have it (same name and size).
+    saveToFolder: function (f) { return WRITES ? sheetWrite('saveToFolder', f) : mock.saveToFolder(f); },
+    setSetting: function (key, value) { return WRITES ? sheetWrite('setSetting', { key: key, value: value }) : mock.setSetting(key, value); },
     // a reply typed on the Mails screen: queued in the Desk replies tab; the mail pipeline saves it as a Gmail draft
     queueReply: function (r) {
       if (!WRITES || !(lastData && lastData.mailsFromSheet)) return mock.queueReply(r);

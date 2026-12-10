@@ -17,7 +17,14 @@ Who updates what (the hybrid model):
   Every automatic change is written like a desk change (Desk orders, a dated line in order tracking, Desk log)
   under the name "mail", and shows on the mail as "Applied automatically". Mails older than --auto-days
   are never applied automatically, and an order the desk moved since the mail was read is left alone.
+
+Order folders in Google Drive: a mail filed under an order whose Drive folder is linked (New order / Link folder on
+the website) has its attachments added to that folder, unless the folder already has a file of the same name and size.
+Small pictures (logos and signatures, under 30 KB) are left out. Each file is sent once (table "filed" in mail.db).
+Nothing in Drive is ever renamed, moved or deleted.
 """
+import base64
+import mimetypes
 
 import argparse
 import hashlib
@@ -128,7 +135,7 @@ def orders_now(ref, feed):
         stages = ref["stages"]["India" if sup.get("origin") == "India" else "China"]
         if d.get("stage") in stages:
             o["stage"] = stages.index(d["stage"])
-        for k in ("eta", "docs", "log", "no", "ref", "completion", "earlierRefs"):
+        for k in ("eta", "docs", "log", "no", "ref", "completion", "earlierRefs", "folder"):
             if d.get(k):
                 o[k] = d[k]
         o["_desk_stage"] = d.get("stage") or ""
@@ -174,7 +181,53 @@ def ensure_tables(db):
     CREATE TABLE IF NOT EXISTS synced (mail_key TEXT PRIMARY KEY, proposals TEXT, first_synced TEXT, last_synced TEXT);
     CREATE TABLE IF NOT EXISTS applied (mail_key TEXT, idx INTEGER, kind TEXT, order_id TEXT, proposal TEXT,
                                         applied_at TEXT, PRIMARY KEY (mail_key, idx));
+    CREATE TABLE IF NOT EXISTS filed (sha256 TEXT, folder_id TEXT, mail_key TEXT, filename TEXT, filed_at TEXT, result TEXT,
+                                      PRIMARY KEY (sha256, folder_id));
     """)
+
+
+SMALL_PICTURE = 30 * 1024          # logos and signature images
+TOO_BIG = 20 * 1024 * 1024         # the sheet script takes about 50 MB a call, as base64
+
+
+def file_attachments(db, url, token, m, k, atts, order, apply):
+    """Adds the mail's attachments to the order's Drive folder. Returns (added, already there, notes)."""
+    added = there = 0
+    notes = []
+    for att in atts:
+        name = att["filename"] or ""
+        path = DATA / (att["path"] or "")
+        if not name or not att["path"] or not path.exists():
+            continue
+        size = att["size"] or path.stat().st_size
+        ctype = att["content_type"] or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if ctype.startswith("image/") and size < SMALL_PICTURE:
+            continue
+        if size > TOO_BIG:
+            notes.append(f"{name}: too big to send ({size // (1024 * 1024)} MB), add it to the folder by hand")
+            continue
+        sha = att["sha256"] or hashlib.sha256(path.read_bytes()).hexdigest()
+        if db.execute("SELECT 1 FROM filed WHERE sha256 = ? AND folder_id = ?", (sha, order["folder"])).fetchone():
+            continue
+        if not apply:
+            added += 1
+            continue
+        try:
+            out = write(url, token, "saveToFolder", {
+                "folderId": order["folder"], "orderId": order["id"], "fileName": name, "mimeType": ctype,
+                "data": base64.b64encode(path.read_bytes()).decode("ascii"), "from": "mail", "mailId": k})
+        except Exception as exc:
+            notes.append(f"{name}: not added ({exc})")
+            continue
+        skipped = bool((out.get("result") or out).get("skipped"))
+        db.execute("INSERT OR REPLACE INTO filed VALUES (?, ?, ?, ?, ?, ?)",
+                   (sha, order["folder"], k, name, store.now(), "already there" if skipped else "added"))
+        db.commit()
+        if skipped:
+            there += 1
+        else:
+            added += 1
+    return added, there, notes
 
 
 # ------------------------------------------------------------ main
@@ -185,6 +238,7 @@ def main():
     ap.add_argument("--no-auto", action="store_true", help="put mails on the website but apply nothing")
     ap.add_argument("--days", type=int, default=30, help="mails from the last N days go on the website")
     ap.add_argument("--auto-days", type=int, default=7, help="only mails from the last N days are applied automatically")
+    ap.add_argument("--no-files", action="store_true", help="don't add attachments to the orders' Google Drive folders")
     a = ap.parse_args()
 
     url, token = sheet_config()
@@ -200,6 +254,8 @@ def main():
     mails = [dict(r) for r in db.execute("SELECT * FROM mails WHERE status != 'ignored' AND received >= ? ORDER BY received", (since,))]
 
     applied_rows, conflicts, payload = [], [], []
+    files_added = files_there = 0
+    file_notes = []
     for m in mails:
         k = mail_key(m)
         atts = store.attachments_of(db, m["id"])
@@ -269,6 +325,16 @@ def main():
             except Exception as exc:
                 conflicts.append(f"{what} → not written: {exc}")
 
+        # the attachments into the order's Drive folder (the order the desk filed the mail under wins)
+        dref = desk.get("ref") if isinstance(desk.get("ref"), dict) else None
+        link = (dref or r["ref"]).get("link") if (dref or r["ref"]).get("type") == "order" else None
+        forder = orders.get(link) if link else None
+        if forder and forder.get("folder") and atts and not a.no_files:
+            n_add, n_there, notes = file_attachments(db, url, token, m, k, atts, forder, a.apply)
+            files_added += n_add
+            files_there += n_there
+            file_notes += [f"{supplier_name(forder['supplier'], ref)}, {forder.get('no')} order: {x}" for x in notes]
+
         payload.append({
             "id": k, "received": m["received"], "category": r["category"],
             "from": supplier_name(r["supplier"], ref) if r["supplier"] in [s["id"] for s in ref["suppliers"]] and r.get("sender_kind") == "supplier"
@@ -300,6 +366,11 @@ def main():
         print(f"\nLeft for the desk ({len(conflicts)}):")
         for c in conflicts:
             print("  " + c[:220])
+    if not a.no_files:
+        print(f"\nOrder folders in Google Drive: {files_added} attachment(s) {'added' if a.apply else 'would be added'}"
+              + (f", {files_there} already there" if files_there else ""))
+        for x in file_notes:
+            print("  " + x[:220])
     waiting = sum(1 for p in payload for i, x in enumerate(p["proposals"]) if i not in p["auto"])
     print(f"\nProposals waiting for the desk on the Mails screen: {waiting}")
 

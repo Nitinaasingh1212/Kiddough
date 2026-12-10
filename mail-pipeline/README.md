@@ -66,6 +66,28 @@ WantedBy=multi-user.target
 
 or cron: `* * * * * cd /opt/kiddough/mail-pipeline && python3 watch.py --once` (fetch every minute) or with `--once` every 10 minutes plus `outbox.py --apply` every minute.
 
+### On web hosting (cron only, e.g. Hostinger Business Web Hosting)
+
+Web hosting doesn't keep a program running, so cron starts `cron-tick.sh` (`watch.py --tick`) every minute. Each run
+turns website replies into Gmail drafts, fetches and syncs when the last fetch is 10 minutes old or "Check mail now"
+was pressed, and stops at once if the previous run is still busy (a run holding the lock over 30 minutes is taken to
+be stuck). Each run loads the code afresh, so updated files take effect at the next minute.
+
+```
+# hPanel → Advanced → Cron Jobs, every minute (* * * * *):
+/bin/sh /home/USER/mailsync/mail-pipeline/cron-tick.sh
+```
+
+Layout on the hosting, outside the website folders: `~/mailsync/` holds `mail-pipeline/` (code, `mail.db`,
+`attachments/`, `out/`), `public/js/data.js` and `catalogue.js` (the rules read them), and `.env` (chmod 600) with the
+mail login, `SHEET_URL` / `SHEET_TOKEN` and `ORDERS_SHEET_URL` / `ORDERS_SHEET_TOKEN`. Python libraries:
+`python3 -m pip install --user pdfplumber openpyxl`. Run only one copy: close the Windows window for good.
+
+Code updates: `~/mailsync` is a sparse git copy of this repo (`mail-pipeline/` and `public/js/`), read with a
+read-only GitHub deploy key (`core.sshCommand` points at `~/.ssh/github_deploy_kiddough`). `cron-tick.sh` pulls about
+once an hour, between rounds; a failed pull is noted in `out/cron-errors.log`. Never edit code on the hosting: a pull
+stops while a tracked file differs. `mail.db`, `attachments/`, `out/` and `.env` are git-ignored, so pulls leave them.
+
 ## Replies from the website: `outbox.py`
 
 On the Mails screen, **Reply** opens a box with the sender's address and "Re: subject" filled in. **Save as Gmail draft** puts it in the sheet's "Desk replies" tab; within a minute `outbox.py` (run by `watch.py`) saves it as a draft in the ops mailbox, in the same Gmail thread as the original mail, and the website shows "Draft saved in Gmail". She opens Gmail → Drafts, checks it and presses Send. **Nothing is ever sent by the pipeline.** The only thing it may add to the mailbox is a draft (`inbox.DraftIMAP` refuses everything else).
@@ -103,3 +125,28 @@ When a supplier's mail (linked to an order or a new PI) has an .xlsx in their PI
 - **filed**: linked to an order or number, nothing to update.
 - **needs review**: about the desk's work but no order, PI, AWB or Amazon number was found, or a PI number isn't in order tracking, or two PI numbers disagree.
 - **ignored**: not about suppliers, shipping, payments, stock, deliveries or returns.
+
+## Amazon return requests → the orders sheet (returns_sync.py)
+
+Each "Return authorisation notification for Order …" mail becomes a row at the top of the orders sheet's **Return** tab
+(under the note in row 2 and 5 empty rows that are always kept free for the team; a new row is inserted for every
+entry, above the newest), filled from the order's row in the **orders** tab: A–C, E–I, J (orders J then K), L (orders N),
+Q, R, D as a Seller Central link, K "Open", and M = Amazon's return reason, then the customer's comment. N and O are
+left for the team. Refund and courier mails make no rows. Each mail is logged in a **Return log** tab.
+
+SAFE-T claim mails become rows in the **Safetyclaimfuture** tab the same way (under its 5 empty top rows): one when a claim
+is filed (A order id, B "Pending", C the claim number and date, D Amazon's reason and issue) and one for each status
+update, at most one a day per claim (B "need to check", C "status changed, see Manage SAFE-T Claims in Seller Central":
+Amazon's update mails don't say the new status).
+
+Set up once:
+1. In the orders Google Sheet: Extensions → Apps Script → new file `ReturnsSync.gs` with `apps-script/ReturnsSync.gs`.
+   Script properties: `TOKEN` = a long random text. Run `testReturnsSetup` once (it only reads). Deploy → New deployment →
+   Web app, Execute as: Me, Who has access: Anyone.
+2. In `.env` here: `ORDERS_SHEET_URL=` the /exec URL, `ORDERS_SHEET_TOKEN=` the same text as TOKEN.
+3. `py returns_sync.py` (dry run) lists what it would send; `--xlsx export.xlsx` shows the rows next to the team's own.
+4. `watch.py` runs `returns_sync.py --apply` after each mail sync. The first `--apply` run starts from that day, so returns
+   the team already logged by hand are not sent; an order already in the Return tab is skipped and noted in Return log.
+
+Optional: script property `ORDERS_COMMENT_COLUMN` (for example `Q`) adds the reason and comment on a new line in that
+column of the orders row. Off when empty: then the orders tab is only read.

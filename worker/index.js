@@ -6,6 +6,7 @@
     GET  /logout      signs out
     GET  /api/sheet   reads the Google Sheet through the Apps Script web app
     POST /api/write   sends an approved change to the sheet, with the signed-in person's name
+    GET  /api/drive   what is in a supplier's or an order's folder in Google Drive (read only)
     GET  /api/me      who is signed in (for the top bar)
 
   Secrets (Settings → Variables and Secrets, type Secret), never in the browser or in git:
@@ -60,6 +61,14 @@ export default {
 
       if (path === '/api/sheet' && request.method === 'GET') {
         const target = env.SHEET_URL + '?token=' + encodeURIComponent(env.SHEET_TOKEN) + '&t=' + Date.now();
+        return relay(await fetch(target, { redirect: 'follow' }));
+      }
+
+      // what is in a supplier's or an order's folder in Google Drive (read only; the sheet script checks the folder)
+      if (path === '/api/drive' && request.method === 'GET') {
+        const what = url.searchParams.get('what') || '', id = url.searchParams.get('id') || '';
+        if (!/^(folder|folders|files)$/.test(what) || !/^[A-Za-z0-9_-]{10,100}$/.test(id)) return json({ ok: false, error: 'Ask for folder, folders or files, with a folder id.' }, 400);
+        const target = env.SHEET_URL + '?token=' + encodeURIComponent(env.SHEET_TOKEN) + '&only=drive&what=' + what + '&id=' + encodeURIComponent(id);
         return relay(await fetch(target, { redirect: 'follow' }));
       }
 

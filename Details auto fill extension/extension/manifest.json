@@ -46,6 +46,7 @@
         "adapters/wooqer.adapter.js",
         "core/matcher.js",
         "core/autofill-engine.js",
+        "core/hdfc-plan.js",
         "ui/preview.js",
         "content/content.js"
       ],

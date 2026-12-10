@@ -138,8 +138,8 @@ main:focus { outline: none; }
 .sw { width: 22px; height: 10px; border-radius: 2px; display: inline-block; }
 .sw.stock { background: var(--kraft); }
 .sw.incoming { background: var(--sea); }
-.sw.gap { background: repeating-linear-gradient(135deg, var(--red) 0 3px, var(--red-soft) 3px 6px); }
-.sw.new { background: repeating-linear-gradient(90deg, var(--green) 0 4px, #8CC5A2 4px 6px); }
+.sw.gap { background: #E0645A; }
+.sw.new { background: #4FA36F; }
 .sw.lead { width: 2px; height: 14px; background: var(--ink); border-radius: 0; }
 
 /* ---------- supplier block ---------- */
@@ -209,8 +209,8 @@ main:focus { outline: none; }
 .seg { position: absolute; top: 0; bottom: 0; }
 .seg.stock { background: var(--kraft); }
 .seg.incoming { background: var(--sea); box-shadow: inset 1px 0 0 #fff; }
-.seg.gap { background: repeating-linear-gradient(135deg, var(--red) 0 3px, var(--red-soft) 3px 6px); }
-.seg.new { background: repeating-linear-gradient(90deg, var(--green) 0 4px, #8CC5A2 4px 6px); box-shadow: inset 1px 0 0 #fff; }
+.seg.gap { background: #E0645A; }
+.seg.new { background: #4FA36F; box-shadow: inset 1px 0 0 #fff; }
 .seg.new.skipped { opacity: .25; }
 .lead-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
 .runway-wrap { position: relative; padding: 3px 0; }
@@ -489,3 +489,29 @@ a.btn.pay-go { text-decoration: none; color: #fff; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* sale history under "Why this number" */
+.sale-hist { margin-top: 12px; }
+.sale-hist h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.sale-hist table { border-collapse: collapse; font-size: 13px; margin-bottom: 6px; }
+.sale-hist th { text-align: left; font-weight: 500; padding: 4px 14px 4px 0; color: var(--ink-2); white-space: nowrap; }
+.sale-hist td { padding: 4px 14px 4px 0; text-align: right; font-variant-numeric: tabular-nums; }
+.sale-hist td .sub { display: block; font-size: 11px; color: var(--muted); }
+
+/* New order from a PI (Open orders) and Add a product (Products and rules) */
+.day-actions { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.new-order h3 { font-size: 14px; margin: 18px 0 6px; }
+.no-fields { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin: 8px 0; }
+.no-fields .field.grow { flex: 1 1 260px; }
+.no-new { display: grid; gap: 10px; }
+.no-new-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.no-new-row .field.grow { flex: 1 1 260px; }
+.no-new-row .sub { flex: 1 1 100%; }
+.no-changes ul { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; }
+.new-order .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+
+/* the order's Google Drive folder */
+.folder-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.folder-line details { flex: 1 1 100%; }
+.folder-files { margin: 6px 0 0; padding-left: 18px; }
+.folder-files li { margin: 2px 0; }
