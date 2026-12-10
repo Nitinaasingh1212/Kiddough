@@ -3,3 +3,6 @@
 *.png binary
 *.jpg binary
 *.xlsx binary
+
+# Shell scripts run on Linux (web hosting cron): always LF
+*.sh text eol=lf

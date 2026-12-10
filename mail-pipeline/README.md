@@ -66,6 +66,23 @@ WantedBy=multi-user.target
 
 or cron: `* * * * * cd /opt/kiddough/mail-pipeline && python3 watch.py --once` (fetch every minute) or with `--once` every 10 minutes plus `outbox.py --apply` every minute.
 
+### On web hosting (cron only, e.g. Hostinger Business Web Hosting)
+
+Web hosting doesn't keep a program running, so cron starts `cron-tick.sh` (`watch.py --tick`) every minute. Each run
+turns website replies into Gmail drafts, fetches and syncs when the last fetch is 10 minutes old or "Check mail now"
+was pressed, and stops at once if the previous run is still busy (a run holding the lock over 30 minutes is taken to
+be stuck). Each run loads the code afresh, so updated files take effect at the next minute.
+
+```
+# hPanel → Advanced → Cron Jobs, every minute (* * * * *):
+/bin/sh /home/USER/mailsync/mail-pipeline/cron-tick.sh
+```
+
+Layout on the hosting, outside the website folders: `~/mailsync/` holds `mail-pipeline/` (code, `mail.db`,
+`attachments/`, `out/`), `public/js/data.js` and `catalogue.js` (the rules read them), and `.env` (chmod 600) with the
+mail login, `SHEET_URL` / `SHEET_TOKEN` and `ORDERS_SHEET_URL` / `ORDERS_SHEET_TOKEN`. Python libraries:
+`python3 -m pip install --user pdfplumber openpyxl`. Run only one copy: close the Windows window for good.
+
 ## Replies from the website: `outbox.py`
 
 On the Mails screen, **Reply** opens a box with the sender's address and "Re: subject" filled in. **Save as Gmail draft** puts it in the sheet's "Desk replies" tab; within a minute `outbox.py` (run by `watch.py`) saves it as a draft in the ops mailbox, in the same Gmail thread as the original mail, and the website shows "Draft saved in Gmail". She opens Gmail → Drafts, checks it and presses Send. **Nothing is ever sent by the pipeline.** The only thing it may add to the mailbox is a draft (`inbox.DraftIMAP` refuses everything else).
