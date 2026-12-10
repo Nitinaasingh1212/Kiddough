@@ -6,3 +6,6 @@
 
 # Shell scripts run on Linux (web hosting cron): always LF
 *.sh text eol=lf
+
+# SQL migrations are parsed line by line (Order Hub MySQL translator and its tests): always LF
+*.sql text eol=lf

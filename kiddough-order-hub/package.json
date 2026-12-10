@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy",
     "build:node": "tsc -b && vite build && node scripts/build-node.mjs",
+    "test:node": "npm run build:node",
     "start": "node dist/node/server.mjs",
     "db:copy-to-mysql": "node scripts/build-node.mjs && node dist/node/copy-db.mjs",
     "package:hostinger": "npm run build:node && node scripts/package-hostinger.mjs",
